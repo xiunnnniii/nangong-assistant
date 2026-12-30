@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-latest     # GitHub 提供的 Mac，公开仓库免费
+    runs-on: macos-26-intel     # GitHub 提供的 Mac，公开仓库免费
 
     steps:
       - name: 拉取代码
