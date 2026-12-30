@@ -1,0 +1,99 @@
+# 原生 Swift 项目专用：自动识别工程、Scheme 和 App 名，一般不用改
+# 放到你的仓库里：.github/workflows/build-ipa.yml
+
+name: Build unsigned IPA
+
+on:
+  workflow_dispatch:          # 在 GitHub 的 Actions 页面手动运行
+  push:
+    branches:
+      - main                  # 推送到 main 时自动打包
+    tags:
+      - "v*"                  # 推送 v1.0.0 这样的标签时自动打包并发布 Release
+
+permissions:
+  contents: write             # 发布 Release 需要这个权限
+
+jobs:
+  build:
+    runs-on: macos-latest     # GitHub 提供的 Mac，公开仓库免费
+
+    steps:
+      - name: 拉取代码
+        uses: actions/checkout@v4
+
+      - name: 还原 App 图标（仓库里以 base64 文本存放）
+        run: |
+          mkdir -p JWXTApp/Assets.xcassets/AppIcon.appiconset
+          cat AppIcon.png.b64.part* | base64 -D -o JWXTApp/Assets.xcassets/AppIcon.appiconset/AppIcon.png
+
+      - name: 自动识别工程和 Scheme
+        run: |
+          # 优先找 .xcworkspace（用了 CocoaPods/SPM 混合时），否则找 .xcodeproj
+          PROJECT=$(find . -maxdepth 3 -name "*.xcworkspace" -not -path "./Pods/*" | head -n 1)
+          FLAG="-workspace"
+          if [ -z "$PROJECT" ]; then
+            PROJECT=$(find . -maxdepth 3 -name "*.xcodeproj" -not -path "./Pods/*" | head -n 1)
+            FLAG="-project"
+          fi
+          if [ -z "$PROJECT" ]; then
+            echo "没找到 .xcodeproj 或 .xcworkspace，确认工程文件已提交到仓库"
+            exit 1
+          fi
+
+          # 读取 Scheme 列表，优先选与工程同名的，否则选第一个
+          SCHEMES=$(xcodebuild -list -json "$FLAG" "$PROJECT" | python3 -c "
+          import json, sys
+          data = json.load(sys.stdin)
+          info = data.get('project') or data.get('workspace') or {}
+          print('\n'.join(info.get('schemes', [])))
+          ")
+          BASE=$(basename "$PROJECT" | sed 's/\.[^.]*$//')
+          SCHEME=$(echo "$SCHEMES" | grep -x "$BASE" || echo "$SCHEMES" | head -n 1)
+          if [ -z "$SCHEME" ]; then
+            echo "没找到 Scheme，请在 Xcode 里把 Scheme 勾选为 Shared 后提交"
+            exit 1
+          fi
+
+          echo "工程: $PROJECT"
+          echo "Scheme: $SCHEME"
+          echo "PROJECT=$PROJECT" >> "$GITHUB_ENV"
+          echo "FLAG=$FLAG" >> "$GITHUB_ENV"
+          echo "SCHEME=$SCHEME" >> "$GITHUB_ENV"
+
+      - name: 编译未签名的 .app
+        run: |
+          xcodebuild \
+            "$FLAG" "$PROJECT" \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build
+
+      - name: 打包成 .ipa
+        run: |
+          APP_PATH=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -n 1)
+          if [ -z "$APP_PATH" ]; then
+            echo "编译产物里没找到 .app"
+            exit 1
+          fi
+          APP_NAME=$(basename "$APP_PATH" .app)
+          mkdir Payload
+          cp -R "$APP_PATH" Payload/
+          zip -r "$APP_NAME.ipa" Payload
+          echo "APP_NAME=$APP_NAME" >> "$GITHUB_ENV"
+
+      - name: 上传为构建产物（手动运行时在这里下载）
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.APP_NAME }}-ipa
+          path: ${{ env.APP_NAME }}.ipa
+
+      - name: 发布到 Release（推送 v* 标签时才执行）
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ env.APP_NAME }}.ipa
