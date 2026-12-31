@@ -11,6 +11,9 @@ struct ProfileView: View {
     @State private var errorMessage: String?
     @Bindable private var backgroundStore = BackgroundStore.shared
     @State private var photoItem: PhotosPickerItem?
+    @State private var pendingImage: UIImage?
+    @State private var showCropEditor = false
+    @State private var photoError: String?
 
     var body: some View {
         NavigationStack {
@@ -69,11 +72,35 @@ struct ProfileView: View {
             .onChange(of: photoItem) { _, newItem in
                 guard let newItem else { return }
                 Task {
-                    if let data = try? await newItem.loadTransferable(type: Data.self) {
-                        backgroundStore.setImage(data: data)
+                    // 先把照片读出来进裁剪编辑，确认后再应用为背景。
+                    // 有些照片（大图/HEIC）直接读 Data 可能失败，
+                    // 失败时给出提示而不是毫无反应。
+                    photoError = nil
+                    if let data = try? await newItem.loadTransferable(type: Data.self),
+                       let image = UIImage(data: data) {
+                        pendingImage = image
+                        showCropEditor = true
+                    } else {
+                        photoError = "这张照片读取失败，换一张试试"
                     }
                     photoItem = nil
                 }
+            }
+            .sheet(isPresented: $showCropEditor) {
+                if let pendingImage {
+                    BackgroundCropView(image: pendingImage) { cropped in
+                        backgroundStore.setImage(cropped)
+                        showCropEditor = false
+                    } onCancel: {
+                        showCropEditor = false
+                    }
+                }
+            }
+
+            if let photoError {
+                Text(photoError)
+                    .font(.caption)
+                    .foregroundStyle(.red)
             }
 
             if backgroundStore.image != nil {
@@ -172,6 +199,128 @@ struct ProfileView: View {
         } catch {
             // 个人信息拉取失败不阻塞页面，显示学号占位并给出可读提示
             errorMessage = "个人信息加载失败：\(error.localizedDescription)"
+        }
+    }
+}
+
+
+/// 背景图裁剪编辑：拖动选保留区域、双指缩放，确认后按屏幕比例裁剪应用。
+/// 预览框就是屏幕比例，所见即所得；渲染时用 ImageRenderer 截取预览内容。
+struct BackgroundCropView: View {
+    let image: UIImage
+    var onApply: (UIImage) -> Void
+    var onCancel: () -> Void
+
+    @State private var scale: CGFloat = 1
+    @State private var lastScale: CGFloat = 1
+    @State private var offset: CGSize = .zero
+    @State private var lastOffset: CGSize = .zero
+    @State private var previewFrameSize: CGSize = .zero
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 16) {
+                Text("拖动图片选择保留区域，双指缩放")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+
+                GeometryReader { geometry in
+                    let frameSize = cropFrameSize(in: geometry.size)
+                    ZStack {
+                        Color.black.opacity(0.85)
+                        cropPreview(frameSize: frameSize)
+                            .frame(width: frameSize.width, height: frameSize.height)
+                            .clipped()
+                            .onAppear { previewFrameSize = frameSize }
+                            .onChange(of: frameSize) { _, newSize in
+                                previewFrameSize = newSize
+                            }
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 4)
+                                    .stroke(Color.white.opacity(0.9), lineWidth: 2)
+                            )
+                    }
+                    .frame(width: geometry.size.width, height: geometry.size.height)
+                    .gesture(dragGesture)
+                    .gesture(magnificationGesture)
+                }
+                .padding(.horizontal)
+
+                HStack(spacing: 16) {
+                    Button("取消", role: .cancel) { onCancel() }
+                        .buttonStyle(.glass)
+                        .controlSize(.large)
+                    Button("应用为背景") { applyCrop() }
+                        .buttonStyle(.glassProminent)
+                        .controlSize(.large)
+                }
+                .padding(.bottom)
+            }
+            .navigationTitle("裁剪背景图")
+            .navigationBarTitleDisplayMode(.inline)
+        }
+    }
+
+    /// 裁剪框尺寸：按屏幕宽高比，在可用区域内尽量大。
+    private func cropFrameSize(in available: CGSize) -> CGSize {
+        let screen = UIScreen.main.bounds.size
+        let aspect = screen.width / screen.height
+        let width = min(available.width, available.height * aspect)
+        return CGSize(width: width, height: width / aspect)
+    }
+
+    private func cropPreview(frameSize: CGSize) -> some View {
+        Image(uiImage: image)
+            .resizable()
+            .scaledToFill()
+            .frame(width: frameSize.width, height: frameSize.height)
+            .scaleEffect(scale)
+            .offset(offset)
+    }
+
+    private var dragGesture: some Gesture {
+        DragGesture()
+            .onChanged { value in
+                offset = CGSize(width: lastOffset.width + value.translation.width,
+                                height: lastOffset.height + value.translation.height)
+            }
+            .onEnded { _ in lastOffset = offset }
+    }
+
+    private var magnificationGesture: some Gesture {
+        MagnifyGesture()
+            .onChanged { value in
+                scale = min(max(lastScale * value.magnification, 1), 5)
+            }
+            .onEnded { _ in lastScale = scale }
+    }
+
+    /// 按当前预览的缩放/位移渲染裁剪结果（输出宽度约 1170，够做背景）。
+    @MainActor
+    private func applyCrop() {
+        let screen = UIScreen.main.bounds.size
+        let outputWidth: CGFloat = 1170
+        let frameSize = CGSize(width: outputWidth,
+                               height: outputWidth * screen.height / screen.width)
+        // 预览框与输出的比例换算位移
+        let previewWidth = previewFrameSize.width > 0
+            ? previewFrameSize.width : UIScreen.main.bounds.width - 32
+        let ratio = frameSize.width / previewWidth
+        let renderer = ImageRenderer(content:
+            Image(uiImage: image)
+                .resizable()
+                .scaledToFill()
+                .frame(width: frameSize.width, height: frameSize.height)
+                .scaleEffect(scale)
+                .offset(x: offset.width * ratio, y: offset.height * ratio)
+                .frame(width: frameSize.width, height: frameSize.height)
+                .clipped()
+        )
+        renderer.scale = 1
+        if let cropped = renderer.uiImage {
+            onApply(cropped)
+        } else {
+            onCancel()
         }
     }
 }
