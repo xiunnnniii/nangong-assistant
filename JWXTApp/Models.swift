@@ -57,6 +57,58 @@ struct CourseItem: Identifiable {
     var weekdayName: String {
         ["", "周一", "周二", "周三", "周四", "周五", "周六", "周日"][min(max(weekday, 0), 7)]
     }
+
+    /// 解析周次字符串 zcd 包含的所有周，如 "1-16周"、"1,3,5周"、
+    /// "2-16周(双)"（双周）、"1-15周(单)"（单周）。解析不到返回空集，
+    /// 调用方应把空集当作「每周都有」处理，避免把课误过滤掉。
+    var weekNumbers: Set<Int> {
+        var result: Set<Int> = []
+        let text = weeks
+        // 区间，如 1-16
+        if let regex = try? NSRegularExpression(pattern: #"(\d+)\s*[-~]\s*(\d+)"#) {
+            let nsText = text as NSString
+            for match in regex.matches(in: text, range: NSRange(location: 0, length: nsText.length)) {
+                if let start = Int(nsText.substring(with: match.range(at: 1))),
+                   let end = Int(nsText.substring(with: match.range(at: 2))),
+                   start <= end, end - start < 40 {
+                    result.formUnion(start...end)
+                }
+            }
+        }
+        // 单个数字（去掉区间后剩下的），如 1,3,5
+        let withoutRanges = text.replacingOccurrences(
+            of: #"\d+\s*[-~]\s*\d+"#, with: " ", options: .regularExpression
+        )
+        if let regex = try? NSRegularExpression(pattern: #"\d+"#) {
+            let nsText = withoutRanges as NSString
+            for match in regex.matches(in: withoutRanges,
+                                       range: NSRange(location: 0, length: nsText.length)) {
+                if let value = Int(nsText.substring(with: match.range)), value <= 30 {
+                    result.insert(value)
+                }
+            }
+        }
+        // 单双周过滤
+        if text.contains("双") {
+            result = result.filter { $0 % 2 == 0 }
+        } else if text.contains("单") {
+            result = result.filter { $0 % 2 == 1 }
+        }
+        return result
+    }
+
+    /// 这门课在第 week 周是否上课。周次解析不到时默认上，避免误过滤。
+    func isInWeek(_ week: Int) -> Bool {
+        let numbers = weekNumbers
+        return numbers.isEmpty || numbers.contains(week)
+    }
+
+    /// 起始节次（从 jcs 如 "1-2节" 取第一个数字），用于当天课程排序。
+    var sectionStart: Int {
+        let digits = sections.prefix { !$0.isNumber }
+        let number = sections.dropFirst(digits.count).prefix { $0.isNumber }
+        return Int(number) ?? 99
+    }
 }
 
 /// 一条考试安排（字段来自正方考试查询 items 的常见字段名）。
