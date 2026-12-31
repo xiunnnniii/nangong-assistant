@@ -17,6 +17,7 @@ struct ExamView: View {
     @State private var grades: [GradeItem] = []
     @State private var isLoading = false
     @State private var errorMessage: String?
+    @State private var selectedGrade: GradeItem?
 
     var body: some View {
         NavigationStack {
@@ -44,6 +45,9 @@ struct ExamView: View {
         }
         .task(id: "\(segment.rawValue)-\(term.year)-\(term.term)") {
             await load()
+        }
+        .sheet(item: $selectedGrade) { grade in
+            GradeDetailView(grade: grade, term: term)
         }
     }
 
@@ -135,7 +139,12 @@ struct ExamView: View {
                 LazyVStack(spacing: 14) {
                     gradeSummaryCard
                     ForEach(grades) { grade in
-                        gradeCard(grade)
+                        Button {
+                            selectedGrade = grade
+                        } label: {
+                            gradeCard(grade)
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
                 .padding()
@@ -219,9 +228,14 @@ struct ExamView: View {
                 }
             }
             Spacer()
-            Text(grade.grade.isEmpty ? "—" : grade.grade)
-                .font(.title2.bold())
-                .foregroundStyle(grade.isFailed ? Color.red : Color.accentColor)
+            VStack(alignment: .trailing, spacing: 4) {
+                Text(grade.grade.isEmpty ? "—" : grade.grade)
+                    .font(.title2.bold())
+                    .foregroundStyle(grade.isFailed ? Color.red : Color.accentColor)
+                Text("分项详情 ›")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding()
@@ -304,6 +318,134 @@ struct ExamView: View {
             authState.handleSessionExpired()
         } catch {
             errorMessage = error.localizedDescription
+        }
+    }
+}
+
+
+/// 成绩分项详情页：平时分 / 考试分等构成（分项、占比、得分）。
+struct GradeDetailView: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(AuthState.self) private var authState
+
+    let grade: GradeItem
+    let term: AcademicTerm
+
+    @State private var items: [GradeDetailItem] = []
+    @State private var isLoading = false
+    @State private var errorMessage: String?
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                AppBackground()
+                ScrollView {
+                    VStack(spacing: 14) {
+                        summaryCard
+                        detailCard
+                    }
+                    .padding()
+                }
+            }
+            .navigationTitle("成绩详情")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
+        .task {
+            await load()
+        }
+    }
+
+    private var summaryCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(grade.courseName.isEmpty ? "未命名课程" : grade.courseName)
+                    .font(.headline)
+                Spacer()
+                Text(grade.grade.isEmpty ? "—" : grade.grade)
+                    .font(.title2.bold())
+                    .foregroundStyle(grade.isFailed ? Color.red : Color.accentColor)
+            }
+            HStack(spacing: 12) {
+                if !grade.credit.isEmpty { Text("学分 \(grade.credit)") }
+                if !grade.gradePoint.isEmpty { Text("绩点 \(grade.gradePoint)") }
+                if !grade.teacher.isEmpty { Text(grade.teacher) }
+            }
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding()
+        .glassEffect(.regular, in: .rect(cornerRadius: 20))
+    }
+
+    @ViewBuilder
+    private var detailCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("成绩构成")
+                .font(.headline)
+            if isLoading {
+                HStack(spacing: 10) {
+                    ProgressView()
+                    Text("正在加载分项…")
+                        .foregroundStyle(.secondary)
+                }
+                .font(.subheadline)
+            } else if let errorMessage {
+                Text(errorMessage)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            } else if items.isEmpty {
+                Text("暂无分项记录，可能是教师尚未录入平时分/考试分构成。")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(items) { item in
+                    HStack {
+                        Text(item.name)
+                        if !item.ratio.isEmpty {
+                            Text("占比 \(item.ratio)%")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Text(item.score)
+                            .font(.headline)
+                            .foregroundStyle(Color.accentColor)
+                    }
+                    .font(.subheadline)
+                    if item.id != items.last?.id {
+                        Divider()
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding()
+        .glassEffect(.regular, in: .rect(cornerRadius: 20))
+    }
+
+    private func load() async {
+        guard !grade.teachingClassID.isEmpty else {
+            errorMessage = "这条成绩没有教学班信息，无法查询分项。"
+            return
+        }
+        isLoading = true
+        errorMessage = nil
+        defer { isLoading = false }
+        do {
+            items = try await JWXTClient.shared.fetchGradeDetail(
+                term: term, teachingClassID: grade.teachingClassID
+            )
+        } catch let error as JWXTError where error == .sessionExpired {
+            dismiss()
+            authState.handleSessionExpired()
+        } catch {
+            errorMessage = "分项加载失败：\(error.localizedDescription)"
         }
     }
 }
