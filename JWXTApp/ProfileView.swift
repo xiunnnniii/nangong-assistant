@@ -14,6 +14,7 @@ struct ProfileView: View {
     @State private var pendingImage: UIImage?
     @State private var showCropEditor = false
     @State private var photoError: String?
+    @State private var globalTimes: [String: SectionTime] = [:]
 
     var body: some View {
         NavigationStack {
@@ -22,6 +23,8 @@ struct ProfileView: View {
                 ScrollView {
                     VStack(spacing: 20) {
                         profileCard
+
+                        sectionTimeSettingsCard
 
                         backgroundSettingsCard
 
@@ -53,8 +56,67 @@ struct ProfileView: View {
         .task {
             await load()
         }
+        .onAppear {
+            globalTimes = SectionTimes.loadGlobal()
+        }
     }
 
+
+
+    /// 节次时间设置：每组节次的开始/结束时间，课表显示、日历导入共用。
+    private var sectionTimeSettingsCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("节次时间设置")
+                .font(.headline)
+            ForEach(SectionTimes.groups, id: \.start) { group in
+                HStack {
+                    Text(group.label)
+                        .font(.subheadline)
+                    Spacer()
+                    DatePicker("开始", selection: minuteBinding(forGroup: group, isStart: true),
+                               displayedComponents: .hourAndMinute)
+                        .labelsHidden()
+                    Text("—").foregroundStyle(.secondary)
+                    DatePicker("结束", selection: minuteBinding(forGroup: group, isStart: false),
+                               displayedComponents: .hourAndMinute)
+                        .labelsHidden()
+                }
+            }
+            Text("课表卡片会显示每节课的时间和上课/下课倒计时；写入日历时也用这里的时间，单门课的独立时间在导入页设置。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding()
+        .glassEffect(.regular, in: .rect(cornerRadius: 20))
+    }
+
+    private func minuteBinding(
+        forGroup group: (start: Int, label: String, fallback: SectionTime),
+        isStart: Bool
+    ) -> Binding<Date> {
+        Binding(
+            get: {
+                let time = globalTimes[String(group.start)] ?? group.fallback
+                let minute = isStart ? time.startMinute : time.endMinute
+                return Calendar.current.date(
+                    bySettingHour: minute / 60, minute: minute % 60, second: 0, of: Date()
+                ) ?? Date()
+            },
+            set: { date in
+                let parts = Calendar.current.dateComponents([.hour, .minute], from: date)
+                let minute = (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
+                var time = globalTimes[String(group.start)] ?? group.fallback
+                if isStart {
+                    time.startMinute = minute
+                } else {
+                    time.endMinute = minute
+                }
+                globalTimes[String(group.start)] = time
+                SectionTimes.saveGlobal(globalTimes)
+            }
+        )
+    }
 
     /// 背景设置：选照片做自定义背景，调遮罩强度保可读性，或恢复默认渐变。
     private var backgroundSettingsCard: some View {
