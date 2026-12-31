@@ -118,7 +118,7 @@ struct ProfileView: View {
         )
     }
 
-    /// 背景设置：选照片做自定义背景，调遮罩强度保可读性，或恢复默认渐变。
+    /// 背景设置：选照片做自定义背景，调遮罩强度保可读性，或恢复默认背景。
     private var backgroundSettingsCard: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("背景设置")
@@ -186,7 +186,7 @@ struct ProfileView: View {
                 Button(role: .destructive) {
                     backgroundStore.clear()
                 } label: {
-                    Text("恢复默认渐变背景")
+                    Text("恢复默认背景背景")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.glass)
