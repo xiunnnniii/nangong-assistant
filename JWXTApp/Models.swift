@@ -114,6 +114,27 @@ struct ExamItem: Identifiable {
     }
 }
 
+/// 一条成绩记录（正方成绩查询 items 字段，gnmkdm=N305005）。
+struct GradeItem: Identifiable {
+    let id = UUID()
+    var courseName: String  // kcmc 课程名称
+    var grade: String       // cj 成绩（可能是分数，也可能是优秀/良好等等级）
+    var credit: String      // xf 学分
+    var gradePoint: String  // jd 绩点
+    var teacher: String     // jsxm 教师姓名
+    var category: String    // kclbmc 课程类别
+    var nature: String      // kcxzmc 课程性质
+    var examNature: String  // ksxz 考试性质，如正常考试/补考
+
+    var creditValue: Double { Double(credit) ?? 0 }
+    var gradePointValue: Double? { Double(gradePoint) }
+    /// 是否不及格（数字成绩 < 60）。
+    var isFailed: Bool {
+        if let score = Double(grade) { return score < 60 }
+        return grade.contains("不及格") || grade == "不合格"
+    }
+}
+
 /// 从教务系统的时间文本里解析日期，用于排序。
 /// 兼容 "2026-12-31 10:00:00"、"2026/12/31"、"2026年12月31日" 等格式；
 /// 解析不到返回 nil，排序时排到最后。
