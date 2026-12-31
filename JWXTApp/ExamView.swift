@@ -23,17 +23,25 @@ struct ExamView: View {
         NavigationStack {
             ZStack {
                 AppBackground()
-                VStack(spacing: 0) {
-                    Picker("分类", selection: $segment) {
-                        ForEach(Segment.allCases, id: \.self) { item in
-                            Text(item.rawValue).tag(item)
+                // 分段选择器放进滚动内容顶部，恢复大标题下滑缩回效果，
+                // 与下方内容留足间距保持对称。
+                ScrollView {
+                    VStack(spacing: 18) {
+                        Picker("分类", selection: $segment) {
+                            ForEach(Segment.allCases, id: \.self) { item in
+                                Text(item.rawValue).tag(item)
+                            }
                         }
-                    }
-                    .pickerStyle(.segmented)
-                    .padding(.horizontal)
-                    .padding(.top, 8)
+                        .pickerStyle(.segmented)
+                        .padding(.top, 6)
 
-                    content
+                        content
+                    }
+                    .padding(.horizontal)
+                    .padding(.bottom, 76)
+                }
+                .refreshable {
+                    await load()
                 }
             }
             .navigationTitle("考试")
@@ -90,8 +98,7 @@ struct ExamView: View {
                 description: Text("\(term.displayName) 没有查到考试安排")
             )
         } else {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
+            LazyVStack(alignment: .leading, spacing: 14) {
                     if !upcomingExams.isEmpty {
                         Text("即将考试")
                             .font(.headline)
@@ -109,16 +116,9 @@ struct ExamView: View {
                                 .opacity(0.55)
                         }
                     }
-                }
-                .padding()
-                .padding(.bottom, 60)
-            }
-            .refreshable {
-                await load()
             }
         }
     }
-
 
     @ViewBuilder
     private var gradesContent: some View {
@@ -135,23 +135,16 @@ struct ExamView: View {
                 description: Text("\(term.displayName) 没有查到成绩记录")
             )
         } else {
-            ScrollView {
-                LazyVStack(spacing: 14) {
-                    gradeSummaryCard
-                    ForEach(grades) { grade in
-                        Button {
-                            selectedGrade = grade
-                        } label: {
-                            gradeCard(grade)
-                        }
-                        .buttonStyle(.plain)
+            LazyVStack(spacing: 14) {
+                gradeSummaryCard
+                ForEach(grades) { grade in
+                    Button {
+                        selectedGrade = grade
+                    } label: {
+                        gradeCard(grade)
                     }
+                    .buttonStyle(.plain)
                 }
-                .padding()
-                .padding(.bottom, 60)
-            }
-            .refreshable {
-                await load()
             }
         }
     }
