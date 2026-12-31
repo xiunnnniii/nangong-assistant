@@ -1,4 +1,5 @@
 import SwiftUI
+import EventKit
 
 /// 学期选择器（课表和考试共用）：学年 + 学期，默认按当前日期推算。
 /// 放在导航栏右上角，系统会给工具栏按钮自动加液态玻璃背景，
@@ -70,6 +71,7 @@ struct ScheduleView: View {
     @State private var courses: [CourseItem] = []
     @State private var isLoading = false
     @State private var errorMessage: String?
+    @State private var showCalendarImport = false
 
     private var segment: Segment {
         Segment(rawValue: segmentRaw) ?? .today
@@ -158,6 +160,9 @@ struct ScheduleView: View {
         .task(id: term) {
             await load()
         }
+        .sheet(isPresented: $showCalendarImport) {
+            CalendarImportView(courses: courses, currentWeek: currentWeek)
+        }
     }
 
     @ViewBuilder
@@ -178,6 +183,14 @@ struct ScheduleView: View {
             dayContent(offset: segment == .today ? 0 : 1)
         } else {
             LazyVStack(alignment: .leading, spacing: 20) {
+                Button {
+                    showCalendarImport = true
+                } label: {
+                    Label("写入日历日程", systemImage: "calendar.badge.plus")
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 4)
+                }
+                .buttonStyle(.glassProminent)
                 ForEach(groupedCourses, id: \.weekday) { group in
                     VStack(alignment: .leading, spacing: 10) {
                         Text(group.title)
@@ -279,6 +292,350 @@ struct ScheduleView: View {
             authState.handleSessionExpired()
         } catch {
             errorMessage = error.localizedDescription
+        }
+    }
+}
+
+// MARK: - 写入日历
+
+/// 一节课的起止时间（一天内的分钟数），方便存 UserDefaults。
+private struct SectionTime: Codable, Equatable {
+    var startMinute: Int
+    var endMinute: Int
+}
+
+/// 把全部课表写入系统日历：创建独立的「南工助手课表」日历，
+/// 全局按节次组（1-2 节、3-4 节…）设时间，单门课可开启
+/// 「单独设置」不受全局时间影响。设置都会记住，下次打开沿用。
+struct CalendarImportView: View {
+    let courses: [CourseItem]
+    let currentWeek: Int
+
+    @Environment(\.dismiss) private var dismiss
+
+    /// 节次组起始节 -> 全局时间。键为 "1"/"3"/"5"/"7"/"9"。
+    @State private var globalTimes: [String: SectionTime] = [:]
+    /// 单门课的独立时间，键为 课程名|星期|节次；有值即表示单独设置。
+    @State private var overrides: [String: SectionTime] = [:]
+    @State private var firstMonday: Date = Date()
+    @State private var lastWeek: Int = 18
+    @State private var isImporting = false
+    @State private var resultMessage: String?
+    @State private var errorMessage: String?
+
+    private static let globalKey = "calendar.globalSectionTimes"
+    private static let overrideKey = "calendar.courseTimeOverrides"
+    private static let calendarTitle = "南工助手课表"
+
+    /// 节次组：起始节、显示名、默认时间。
+    private static let groups: [(start: Int, label: String, fallback: SectionTime)] = [
+        (1, "第 1-2 节", SectionTime(startMinute: 8 * 60, endMinute: 9 * 60 + 40)),
+        (3, "第 3-4 节", SectionTime(startMinute: 10 * 60, endMinute: 11 * 60 + 40)),
+        (5, "第 5-6 节", SectionTime(startMinute: 14 * 60, endMinute: 15 * 60 + 40)),
+        (7, "第 7-8 节", SectionTime(startMinute: 16 * 60, endMinute: 17 * 60 + 40)),
+        (9, "第 9-10 节", SectionTime(startMinute: 19 * 60, endMinute: 20 * 60 + 40)),
+    ]
+
+    /// 去重后的课程（同名同星期同节次视为同一门），按星期、节次排序。
+    private var uniqueCourses: [CourseItem] {
+        var seen = Set<String>()
+        return courses
+            .filter { $0.weekday >= 1 && $0.weekday <= 7 }
+            .sorted { ($0.weekday, $0.sectionStart) < ($1.weekday, $1.sectionStart) }
+            .filter { seen.insert(courseKey($0)).inserted }
+    }
+
+    private func courseKey(_ course: CourseItem) -> String {
+        "\(course.name)|\(course.weekday)|\(course.sections)"
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("学期") {
+                    DatePicker("第一周周一", selection: $firstMonday, displayedComponents: .date)
+                    Stepper("导入到第 \(lastWeek) 周", value: $lastWeek, in: 1...25)
+                }
+
+                Section {
+                    ForEach(Self.groups, id: \.start) { group in
+                        timeRow(label: group.label,
+                                time: binding(forGroup: group.start, fallback: group.fallback))
+                    }
+                } header: {
+                    Text("全局节次时间")
+                } footer: {
+                    Text("所有课默认按这里的时间导入；下面单独设置过的课不受影响。")
+                }
+
+                Section {
+                    ForEach(uniqueCourses) { course in
+                        overrideRow(course)
+                    }
+                } header: {
+                    Text("单门课单独设置")
+                } footer: {
+                    Text("打开「单独设置」的课使用自己的时间，不受上面全局节次时间的影响。")
+                }
+
+                Section {
+                    Button {
+                        Task { await importToCalendar() }
+                    } label: {
+                        if isImporting {
+                            HStack(spacing: 8) {
+                                ProgressView()
+                                Text("正在导入…")
+                            }
+                        } else {
+                            Label("创建日历并导入", systemImage: "calendar.badge.plus")
+                        }
+                    }
+                    .disabled(isImporting || uniqueCourses.isEmpty)
+
+                    if let resultMessage {
+                        Text(resultMessage).foregroundStyle(.green)
+                    }
+                    if let errorMessage {
+                        Text(errorMessage).foregroundStyle(.red)
+                    }
+                } footer: {
+                    Text("会创建独立的「\(Self.calendarTitle)」日历；重复导入会先清掉该日历在本学期范围内的旧日程，不影响你的其他日历。")
+                }
+            }
+            .navigationTitle("写入日历")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") { dismiss() }
+                }
+            }
+            .onAppear(perform: loadSettings)
+        }
+    }
+
+    // MARK: 时间行
+
+    private func timeRow(label: String, time: Binding<SectionTime>) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(label).font(.subheadline.bold())
+            HStack {
+                DatePicker("开始", selection: minuteBinding(time, isStart: true),
+                           displayedComponents: .hourAndMinute)
+                    .labelsHidden()
+                Text("—").foregroundStyle(.secondary)
+                DatePicker("结束", selection: minuteBinding(time, isStart: false),
+                           displayedComponents: .hourAndMinute)
+                    .labelsHidden()
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    @ViewBuilder
+    private func overrideRow(_ course: CourseItem) -> some View {
+        let key = courseKey(course)
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle(isOn: Binding(
+                get: { overrides[key] != nil },
+                set: { on in
+                    if on {
+                        overrides[key] = globalTime(for: course)
+                    } else {
+                        overrides[key] = nil
+                    }
+                    saveSettings()
+                }
+            )) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(course.name.isEmpty ? "未命名课程" : course.name)
+                    Text("\(course.weekdayName) · \(course.sections)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            if overrides[key] != nil {
+                HStack {
+                    Text("单独时间").font(.caption).foregroundStyle(.secondary)
+                    DatePicker("开始", selection: minuteBinding(overrideBinding(key), isStart: true),
+                               displayedComponents: .hourAndMinute)
+                        .labelsHidden()
+                    Text("—").foregroundStyle(.secondary)
+                    DatePicker("结束", selection: minuteBinding(overrideBinding(key), isStart: false),
+                               displayedComponents: .hourAndMinute)
+                        .labelsHidden()
+                }
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    // MARK: 绑定与存储
+
+    private func binding(forGroup start: Int, fallback: SectionTime) -> Binding<SectionTime> {
+        Binding(
+            get: { globalTimes[String(start)] ?? fallback },
+            set: { globalTimes[String(start)] = $0; saveSettings() }
+        )
+    }
+
+    private func overrideBinding(_ key: String) -> Binding<SectionTime> {
+        Binding(
+            get: { overrides[key] ?? SectionTime(startMinute: 8 * 60, endMinute: 9 * 60 + 40) },
+            set: { overrides[key] = $0; saveSettings() }
+        )
+    }
+
+    /// 分钟数 <-> DatePicker 用的 Date（只取时分）。
+    private func minuteBinding(_ time: Binding<SectionTime>, isStart: Bool) -> Binding<Date> {
+        Binding(
+            get: {
+                let minute = isStart ? time.wrappedValue.startMinute : time.wrappedValue.endMinute
+                return Calendar.current.date(
+                    bySettingHour: minute / 60, minute: minute % 60, second: 0, of: Date()
+                ) ?? Date()
+            },
+            set: { date in
+                let parts = Calendar.current.dateComponents([.hour, .minute], from: date)
+                let minute = (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
+                if isStart {
+                    time.wrappedValue.startMinute = minute
+                } else {
+                    time.wrappedValue.endMinute = minute
+                }
+            }
+        )
+    }
+
+    private func globalTime(for course: CourseItem) -> SectionTime {
+        let group = Self.groups.last { course.sectionStart >= $0.start } ?? Self.groups[0]
+        return globalTimes[String(group.start)] ?? group.fallback
+    }
+
+    private func loadSettings() {
+        let defaults = UserDefaults.standard
+        if let data = defaults.data(forKey: Self.globalKey),
+           let decoded = try? JSONDecoder().decode([String: SectionTime].self, from: data) {
+            globalTimes = decoded
+        }
+        if let data = defaults.data(forKey: Self.overrideKey),
+           let decoded = try? JSONDecoder().decode([String: SectionTime].self, from: data) {
+            overrides = decoded
+        }
+        // 第一周周一默认按当前周推算：本周周一往前推 (当前周-1) 周
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: Date())
+        let weekday = calendar.component(.weekday, from: today)
+        let thisMonday = calendar.date(byAdding: .day, value: -((weekday + 5) % 7), to: today) ?? today
+        firstMonday = calendar.date(byAdding: .day, value: -7 * max(0, currentWeek - 1),
+                                    to: thisMonday) ?? thisMonday
+        // 导入周数默认取课表里最大的周次
+        let maxWeek = courses.flatMap { $0.weekNumbers }.max() ?? 18
+        lastWeek = min(max(maxWeek, currentWeek), 25)
+    }
+
+    private func saveSettings() {
+        let defaults = UserDefaults.standard
+        if let data = try? JSONEncoder().encode(globalTimes) {
+            defaults.set(data, forKey: Self.globalKey)
+        }
+        if let data = try? JSONEncoder().encode(overrides) {
+            defaults.set(data, forKey: Self.overrideKey)
+        }
+    }
+
+    // MARK: 导入
+
+    private func importToCalendar() async {
+        isImporting = true
+        resultMessage = nil
+        errorMessage = nil
+        defer { isImporting = false }
+
+        let store = EKEventStore()
+        do {
+            let granted = try await store.requestFullAccessToEvents()
+            guard granted else {
+                errorMessage = "没有日历权限，请到系统设置里允许南工助手访问日历。"
+                return
+            }
+        } catch {
+            errorMessage = "请求日历权限失败：\(error.localizedDescription)"
+            return
+        }
+
+        // 找或建独立日历
+        let calendar: EKCalendar
+        if let existing = store.calendars(for: .event).first(where: { $0.title == Self.calendarTitle }) {
+            calendar = existing
+        } else {
+            let created = EKCalendar(for: .event, eventStore: store)
+            created.title = Self.calendarTitle
+            created.source = store.defaultCalendarForNewEvents?.source
+                ?? store.sources.first { $0.sourceType == .local }
+                ?? store.sources.first
+            do {
+                try store.saveCalendar(created, commit: true)
+            } catch {
+                errorMessage = "创建日历失败：\(error.localizedDescription)"
+                return
+            }
+            calendar = created
+        }
+
+        let cal = Calendar.current
+        let monday = cal.startOfDay(for: firstMonday)
+        guard let rangeEnd = cal.date(byAdding: .day, value: lastWeek * 7, to: monday) else {
+            errorMessage = "日期计算失败。"
+            return
+        }
+
+        // 清掉该日历在本学期范围内的旧日程，避免重复导入叠加
+        let oldPredicate = store.predicateForEvents(withStart: monday, end: rangeEnd,
+                                                    calendars: [calendar])
+        for event in store.events(matching: oldPredicate) {
+            try? store.remove(event, span: .thisEvent, commit: false)
+        }
+
+        var count = 0
+        for course in courses where course.weekday >= 1 && course.weekday <= 7 {
+            let time = overrides[courseKey(course)] ?? globalTime(for: course)
+            let weeks = course.weekNumbers.isEmpty
+                ? Set(1...lastWeek)
+                : course.weekNumbers.filter { $0 >= 1 && $0 <= lastWeek }
+            for week in weeks {
+                guard let day = cal.date(byAdding: .day,
+                                         value: (week - 1) * 7 + (course.weekday - 1),
+                                         to: monday),
+                      let start = cal.date(bySettingHour: time.startMinute / 60,
+                                           minute: time.startMinute % 60, second: 0, of: day),
+                      let end = cal.date(bySettingHour: time.endMinute / 60,
+                                         minute: time.endMinute % 60, second: 0, of: day),
+                      end > start else { continue }
+                let event = EKEvent(eventStore: store)
+                event.calendar = calendar
+                event.title = course.name.isEmpty ? "未命名课程" : course.name
+                event.startDate = start
+                event.endDate = end
+                if !course.room.isEmpty { event.location = course.room }
+                event.notes = [course.teacher, course.sections, course.weeks,
+                               "第 \(week) 周"]
+                    .filter { !$0.isEmpty }
+                    .joined(separator: " · ")
+                do {
+                    try store.save(event, span: .thisEvent, commit: false)
+                    count += 1
+                } catch {
+                    continue
+                }
+            }
+        }
+
+        do {
+            try store.commit()
+            resultMessage = "已导入 \(count) 节课到「\(Self.calendarTitle)」日历。"
+        } catch {
+            errorMessage = "导入失败：\(error.localizedDescription)"
         }
     }
 }
