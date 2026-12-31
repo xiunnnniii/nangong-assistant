@@ -177,6 +177,7 @@ struct GradeItem: Identifiable {
     var category: String    // kclbmc 课程类别
     var nature: String      // kcxzmc 课程性质
     var examNature: String  // ksxz 考试性质，如正常考试/补考
+    var teachingClassID: String = ""  // jxb_id 教学班 ID，查成绩分项要用
 
     var creditValue: Double { Double(credit) ?? 0 }
     var gradePointValue: Double? { Double(gradePoint) }
@@ -185,6 +186,14 @@ struct GradeItem: Identifiable {
         if let score = Double(grade) { return score < 60 }
         return grade.contains("不及格") || grade == "不合格"
     }
+}
+
+/// 成绩分项（平时分/考试分等构成）：分项名、占比、得分。
+struct GradeDetailItem: Identifiable {
+    let id = UUID()
+    var name: String   // 如 平时成绩 / 期末成绩
+    var ratio: String  // 占比，如 40（%）
+    var score: String  // 该分项得分
 }
 
 /// 从教务系统的时间文本里解析日期，用于排序。
