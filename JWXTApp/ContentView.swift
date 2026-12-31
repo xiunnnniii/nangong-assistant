@@ -69,6 +69,15 @@ final class BackgroundStore {
         }
     }
 
+    /// 保存裁剪好的背景图。
+    func setImage(_ cropped: UIImage) {
+        if let jpeg = cropped.jpegData(compressionQuality: 0.85) {
+            try? jpeg.write(to: fileURL)
+        }
+        image = cropped
+        useCustom = true
+    }
+
     /// 保存用户选的照片：等比缩到最长边 1600 再存 JPEG，避免原图占空间和卡顿。
     func setImage(data: Data) {
         guard let original = UIImage(data: data) else { return }
@@ -100,17 +109,22 @@ struct AppBackground: View {
     @State private var store = BackgroundStore.shared
 
     var body: some View {
-        ZStack {
-            Color(.systemBackground)
-            if store.useCustom, let image = store.image {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
-                    .blur(radius: 6)
-                // 遮罩：系统背景色按强度覆盖，深色/浅色模式自动适配
+        // 用 GeometryReader 把背景严格限制在屏幕尺寸内并裁剪，
+        // 否则大图 scaledToFill 会撑大布局、把所有 UI 拉伸变形。
+        GeometryReader { geometry in
+            ZStack {
                 Color(.systemBackground)
-                    .opacity(store.maskOpacity)
-            } else {
+                if store.useCustom, let image = store.image {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: geometry.size.width, height: geometry.size.height)
+                        .clipped()
+                        .blur(radius: 6)
+                    // 遮罩：系统背景色按强度覆盖，深色/浅色模式自动适配
+                    Color(.systemBackground)
+                        .opacity(store.maskOpacity)
+                } else {
                 LinearGradient(
                     colors: [
                         Color.blue.opacity(0.35),
@@ -119,8 +133,11 @@ struct AppBackground: View {
                     ],
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
-                )
+                    )
+                }
             }
+            .frame(width: geometry.size.width, height: geometry.size.height)
+            .clipped()
         }
         .ignoresSafeArea()
     }
