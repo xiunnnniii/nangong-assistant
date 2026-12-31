@@ -1,12 +1,20 @@
 import SwiftUI
 
-/// 考试页：考试安排列表（课程、倒计时、时间、考场、座位号），可切换学年学期，下拉刷新。
-/// 排序：还没考的按日期从近到远排在前面（最近的优先），已结束的排在后面。
+/// 考试页：两个分段——考试安排 / 成绩查询，可切换学年学期，下拉刷新。
+/// 考试安排排序：还没考的按日期从近到远排在前面（最近的优先），已结束的排在后面。
+/// 成绩查询（gnmkdm=N305005）：课程成绩、学分、绩点，顶部汇总平均绩点与总学分。
 struct ExamView: View {
     @Environment(AuthState.self) private var authState
 
+    private enum Segment: String, CaseIterable {
+        case exams = "考试安排"
+        case grades = "成绩查询"
+    }
+
+    @State private var segment: Segment = .exams
     @State private var term = AcademicTerm.current()
     @State private var exams: [ExamItem] = []
+    @State private var grades: [GradeItem] = []
     @State private var isLoading = false
     @State private var errorMessage: String?
 
@@ -14,7 +22,18 @@ struct ExamView: View {
         NavigationStack {
             ZStack {
                 AppBackground()
-                content
+                VStack(spacing: 0) {
+                    Picker("分类", selection: $segment) {
+                        ForEach(Segment.allCases, id: \.self) { item in
+                            Text(item.rawValue).tag(item)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .padding(.horizontal)
+                    .padding(.top, 8)
+
+                    content
+                }
             }
             .navigationTitle("考试")
             .toolbar {
@@ -23,7 +42,7 @@ struct ExamView: View {
                 }
             }
         }
-        .task(id: term) {
+        .task(id: "\(segment.rawValue)-\(term.year)-\(term.term)") {
             await load()
         }
     }
@@ -44,6 +63,16 @@ struct ExamView: View {
 
     @ViewBuilder
     private var content: some View {
+        switch segment {
+        case .exams:
+            examsContent
+        case .grades:
+            gradesContent
+        }
+    }
+
+    @ViewBuilder
+    private var examsContent: some View {
         if isLoading && exams.isEmpty {
             LoadingStateView(text: "正在加载考试安排…")
         } else if let errorMessage, exams.isEmpty {
@@ -86,6 +115,119 @@ struct ExamView: View {
         }
     }
 
+
+    @ViewBuilder
+    private var gradesContent: some View {
+        if isLoading && grades.isEmpty {
+            LoadingStateView(text: "正在加载成绩…")
+        } else if let errorMessage, grades.isEmpty {
+            ErrorStateView(message: errorMessage) {
+                Task { await load() }
+            }
+        } else if grades.isEmpty {
+            ContentUnavailableView(
+                "暂无成绩",
+                systemImage: "chart.bar.doc.horizontal",
+                description: Text("\(term.displayName) 没有查到成绩记录")
+            )
+        } else {
+            ScrollView {
+                LazyVStack(spacing: 14) {
+                    gradeSummaryCard
+                    ForEach(grades) { grade in
+                        gradeCard(grade)
+                    }
+                }
+                .padding()
+                .padding(.bottom, 60)
+            }
+            .refreshable {
+                await load()
+            }
+        }
+    }
+
+    /// 成绩汇总：按学分加权的平均绩点、总学分、课程数。
+    private var gradeSummaryCard: some View {
+        HStack(spacing: 0) {
+            summaryItem(title: "平均绩点", value: averageGradePointText)
+            summaryItem(title: "总学分", value: totalCreditText)
+            summaryItem(title: "课程数", value: "\(grades.count)")
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 16)
+        .glassEffect(.regular, in: .rect(cornerRadius: 20))
+    }
+
+    private func summaryItem(title: String, value: String) -> some View {
+        VStack(spacing: 4) {
+            Text(value)
+                .font(.title3.bold())
+            Text(title)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private var averageGradePointText: String {
+        var weightedSum = 0.0
+        var creditSum = 0.0
+        for grade in grades {
+            if let point = grade.gradePointValue, grade.creditValue > 0 {
+                weightedSum += point * grade.creditValue
+                creditSum += grade.creditValue
+            }
+        }
+        guard creditSum > 0 else { return "—" }
+        return String(format: "%.2f", weightedSum / creditSum)
+    }
+
+    private var totalCreditText: String {
+        let total = grades.reduce(0) { $0 + $1.creditValue }
+        return total.truncatingRemainder(dividingBy: 1) == 0
+            ? String(Int(total)) : String(format: "%.1f", total)
+    }
+
+    private func gradeCard(_ grade: GradeItem) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(grade.courseName.isEmpty ? "未命名课程" : grade.courseName)
+                    .font(.headline)
+                HStack(spacing: 12) {
+                    if !grade.credit.isEmpty {
+                        Text("学分 \(grade.credit)")
+                    }
+                    if !grade.gradePoint.isEmpty {
+                        Text("绩点 \(grade.gradePoint)")
+                    }
+                    if !grade.nature.isEmpty {
+                        Text(grade.nature)
+                    }
+                    if !grade.examNature.isEmpty, grade.examNature != "正常考试" {
+                        Text(grade.examNature)
+                            .foregroundStyle(.orange)
+                    }
+                }
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                if !grade.teacher.isEmpty || !grade.category.isEmpty {
+                    Text([grade.teacher, grade.category]
+                        .filter { !$0.isEmpty }.joined(separator: " · "))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Spacer()
+            Text(grade.grade.isEmpty ? "—" : grade.grade)
+                .font(.title2.bold())
+                .foregroundStyle(grade.isFailed ? Color.red : Color.accentColor)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding()
+        .glassEffect(.regular, in: .rect(cornerRadius: 20))
+    }
+
     private func examCard(_ exam: ExamItem) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 12) {
@@ -93,13 +235,9 @@ struct ExamView: View {
                     Text(exam.courseName.isEmpty ? "未命名课程" : exam.courseName)
                         .font(.headline)
                     if !exam.examName.isEmpty {
-                        // 考试类型标签：卡片本身已是玻璃，标签用半透明色块，
-                        // 不要再叠 glassEffect，避免玻璃叠玻璃。
+                        // 考试类型：不用背景，只用强调色文字。
                         Text(exam.examName)
-                            .font(.caption)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(Color.accentColor.opacity(0.15), in: .capsule)
+                            .font(.caption.bold())
                             .foregroundStyle(Color.accentColor)
                     }
                 }
@@ -156,7 +294,12 @@ struct ExamView: View {
         errorMessage = nil
         defer { isLoading = false }
         do {
-            exams = try await JWXTClient.shared.fetchExams(term: term)
+            switch segment {
+            case .exams:
+                exams = try await JWXTClient.shared.fetchExams(term: term)
+            case .grades:
+                grades = try await JWXTClient.shared.fetchGrades(term: term)
+            }
         } catch let error as JWXTError where error == .sessionExpired {
             authState.handleSessionExpired()
         } catch {
