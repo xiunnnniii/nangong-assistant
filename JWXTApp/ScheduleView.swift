@@ -46,24 +46,101 @@ struct TermPickerView: View {
     }
 }
 
-/// 课表页：按星期分组的课程列表，可切换学年学期，下拉刷新。
-/// TODO: “按周次筛选”是简单版预留，后续可解析 zcd 周次字符串做当前周过滤。
+/// 课表页：今天 / 明天 / 全部三个分段，优先展示今天和明天的课，
+/// 全部为按星期分组的完整课表。可切换学年学期，下拉刷新。
+///
+/// 当前周数由用户在左上角设置并记住（AppStorage）：记下设置的周数和设置日期，
+/// 之后按自然周自动往后推（过一周自动 +1），不用每周手动改。
 struct ScheduleView: View {
     @Environment(AuthState.self) private var authState
+
+    private enum Segment: String, CaseIterable {
+        case today = "今天"
+        case tomorrow = "明天"
+        case all = "全部"
+    }
+
+    @AppStorage("schedule.segment") private var segmentRaw = Segment.today.rawValue
+    /// 用户设置的周数（设置当天是第几周），0 表示还没设置过。
+    @AppStorage("schedule.baseWeek") private var baseWeek = 0
+    /// 设置周数时的日期（timeIntervalSince1970）。
+    @AppStorage("schedule.baseWeekDate") private var baseWeekDate = 0.0
 
     @State private var term = AcademicTerm.current()
     @State private var courses: [CourseItem] = []
     @State private var isLoading = false
     @State private var errorMessage: String?
 
+    private var segment: Segment {
+        Segment(rawValue: segmentRaw) ?? .today
+    }
+
+    /// 当前是第几周：设置周数 + 设置以来经过的整周数。
+    /// 还没设置过时默认第 1 周，用户点左上角改一次即可，之后自动推进。
+    private var currentWeek: Int {
+        guard baseWeek > 0, baseWeekDate > 0 else { return 1 }
+        let calendar = Calendar.current
+        let setDay = calendar.startOfDay(for: Date(timeIntervalSince1970: baseWeekDate))
+        let today = calendar.startOfDay(for: Date())
+        let days = calendar.dateComponents([.day], from: setDay, to: today).day ?? 0
+        // 以周一为一周起点对齐：先把两个日期都退到所在周的周一再算周差
+        func monday(of date: Date) -> Date {
+            let weekday = calendar.component(.weekday, from: date) // 1=周日
+            let offset = (weekday + 5) % 7 // 距周一的天数
+            return calendar.date(byAdding: .day, value: -offset, to: date) ?? date
+        }
+        let weekDiff = (calendar.dateComponents([.day], from: monday(of: setDay),
+                                                to: monday(of: today)).day ?? 0) / 7
+        _ = days
+        return max(1, baseWeek + weekDiff)
+    }
+
+    private func setCurrentWeek(_ week: Int) {
+        baseWeek = week
+        baseWeekDate = Date().timeIntervalSince1970
+    }
+
+    /// 今天是周几（1=周一 ... 7=周日）。
+    private var todayWeekday: Int {
+        let weekday = Calendar.current.component(.weekday, from: Date()) // 1=周日
+        return (weekday + 5) % 7 + 1
+    }
+
+    /// 某天（今天偏移 offset 天）的课程：按星期和周次过滤，按节次排序。
+    private func courses(onDayOffset offset: Int) -> [CourseItem] {
+        let weekday = (todayWeekday - 1 + offset) % 7 + 1
+        // 明天如果是周一，说明跨周了，周数 +1
+        let week = currentWeek + (todayWeekday + offset > 7 ? 1 : 0)
+        return courses
+            .filter { $0.weekday == weekday && $0.isInWeek(week) }
+            .sorted { $0.sectionStart < $1.sectionStart }
+    }
+
     var body: some View {
         NavigationStack {
             ZStack {
                 AppBackground()
-                content
+                VStack(spacing: 0) {
+                    Picker("范围", selection: Binding(
+                        get: { segment },
+                        set: { segmentRaw = $0.rawValue }
+                    )) {
+                        ForEach(Segment.allCases, id: \.self) { item in
+                            Text(item.rawValue).tag(item)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .padding(.horizontal)
+                    .padding(.top, 8)
+
+                    content
+                }
             }
             .navigationTitle("课表")
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    weekPicker
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     TermPickerView(term: $term)
                 }
@@ -88,6 +165,8 @@ struct ScheduleView: View {
                 systemImage: "calendar.badge.exclamationmark",
                 description: Text("\(term.displayName) 没有查到课程安排")
             )
+        } else if segment != .all {
+            dayContent(offset: segment == .today ? 0 : 1)
         } else {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 20) {
@@ -103,6 +182,58 @@ struct ScheduleView: View {
                 }
                 .padding()
                 // 给悬浮底栏留出空间，避免最后一张卡片被遮住
+                .padding(.bottom, 60)
+            }
+            .refreshable {
+                await load()
+            }
+        }
+    }
+
+
+    /// 左上角当前周选择器：点开选第几周，设置会被记住并按周自动推进。
+    /// 工具栏按钮系统自动加玻璃背景，不要再叠 glassEffect。
+    private var weekPicker: some View {
+        Menu {
+            Picker("当前周", selection: Binding(
+                get: { currentWeek },
+                set: { setCurrentWeek($0) }
+            )) {
+                ForEach(1...20, id: \.self) { week in
+                    Text("第 \(week) 周").tag(week)
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text("第 \(currentWeek) 周")
+                    .font(.subheadline)
+                Image(systemName: "chevron.down")
+                    .font(.caption2.bold())
+            }
+        }
+    }
+
+    /// 今天/明天视图：只显示当天（按当前周过滤）的课，按节次排序。
+    @ViewBuilder
+    private func dayContent(offset: Int) -> some View {
+        let dayCourses = courses(onDayOffset: offset)
+        if dayCourses.isEmpty {
+            ContentUnavailableView(
+                offset == 0 ? "今天没课" : "明天没课",
+                systemImage: "cup.and.saucer",
+                description: Text("第 \(currentWeek) 周\(offset == 0 ? "今天" : "明天")没有安排课程，左上角可校准当前周数")
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 14) {
+                    Text("\(offset == 0 ? "今天" : "明天") · 第 \(currentWeek + (todayWeekday + offset > 7 ? 1 : 0)) 周 · \(dayCourses.count) 门课")
+                        .font(.headline)
+                    ForEach(dayCourses) { course in
+                        courseCard(course)
+                    }
+                }
+                .padding()
                 .padding(.bottom, 60)
             }
             .refreshable {
