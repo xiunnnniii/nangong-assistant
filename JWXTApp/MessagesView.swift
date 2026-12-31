@@ -48,6 +48,20 @@ struct MessagesView: View {
         }
     }
 
+    /// 消息按创建时间从新到旧排列（解析不到日期的排最后）。
+    private var sortedMessages: [MessageItem] {
+        messages.sorted {
+            (parseJWXTDate($0.date) ?? .distantPast) > (parseJWXTDate($1.date) ?? .distantPast)
+        }
+    }
+
+    /// 通知按发布时间从新到旧排列（解析不到日期的排最后）。
+    private var sortedNotices: [NoticeItem] {
+        notices.sorted {
+            (parseJWXTDate($0.date) ?? .distantPast) > (parseJWXTDate($1.date) ?? .distantPast)
+        }
+    }
+
     @ViewBuilder
     private var content: some View {
         switch segment {
@@ -69,7 +83,7 @@ struct MessagesView: View {
             } else {
                 ScrollView {
                     LazyVStack(spacing: 14) {
-                        ForEach(messages) { message in
+                        ForEach(sortedMessages) { message in
                             messageCard(message)
                         }
                     }
@@ -98,7 +112,7 @@ struct MessagesView: View {
             } else {
                 ScrollView {
                     LazyVStack(spacing: 14) {
-                        ForEach(notices) { notice in
+                        ForEach(sortedNotices) { notice in
                             noticeCard(notice)
                         }
                     }
