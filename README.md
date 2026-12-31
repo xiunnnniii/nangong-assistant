@@ -1,80 +1,57 @@
-# 南工助手
+# 南工助手 🐉
 
-原生 Swift + SwiftUI 的个人教务 App，对接南昌工学院教务系统（正方教务 jwglxt）：
-`https://jwxt.ncpu.edu.cn:8088/jwglxt`
+南昌工学院教务系统的 iOS 客户端，原生 Swift + SwiftUI 开发，iOS 26/27 液态玻璃（Liquid Glass）界面，悬浮底栏。数据全部来自学校教务系统（正方教务 jwglxt）接口，登录后实时抓取，不经过任何第三方服务器。
 
-四个页签：**课表 / 考试 / 消息 / 我的**，数据全部来自教务系统接口抓取。
+**最新版本：v1.1.0** · [下载未签名 IPA](https://github.com/xiunnnniii/nangong-assistant/releases/latest)
 
-## 设计与系统版本
+## 功能
 
-- 部署目标 **iOS 26.0**：液态玻璃（Liquid Glass）`glassEffect`、玻璃按钮
-  （`.buttonStyle(.glass)` / `.glassProminent`）、悬浮底栏
-  （`.tabBarMinimizeBehavior(.onScrollDown)`）的最低版本，
-  在 iOS 27 上为原生呈现。如需只支持 iOS 27，把工程里的
-  `IPHONEOS_DEPLOYMENT_TARGET` 改为 `27.0` 即可（注意 GitHub Actions 的
-  macOS runner 需带对应版本 Xcode）。
-- Bundle ID：`com.example.JWXTApp`（自签安装时可改成自己的）。
+四个页签：**课表 / 考试 / 消息 / 我的**
 
-## 安全约定
+### 📅 课表
+- 「今天 / 明天 / 全部」三种视图，优先看当天和明天的课
+- 当前周设置一次后按自然周自动推进，按周次（含单/双周）过滤课程
+- 每张卡片显示上课时间，以及「还有多久上课 / 正在上课还有多久下课」倒计时
+- **写入日历**：一键把整学期课表导入系统日历，创建独立的「南工助手课表」日历；全局按节次组（1-2 节、3-4 节…）设置时间，单门课可开启单独时间不受全局影响；重复导入自动清理旧日程
 
-- 学号密码只发送给学校教务域名，密码发送前用服务器 RSA 公钥加密；
-- 密码只存本机 Keychain，不写入普通文件；退出登录时删除。
+### 📝 考试
+- 考试安排按日期排序，最近的排最前，显示倒计时（今天/明天/还有 X 天），已结束的单独分组
+- 成绩查询：平均绩点（学分加权）、总学分、每门课成绩/学分/绩点
+- 点开课程看成绩分项详情：平时分、考试分等构成与占比
 
-## 接口说明（入口已登录核实，JSON 细节待真机验证）
+### 💬 消息
+- 教务消息与通知两个分段，按时间从新到旧排列
 
-2026-12-31 登录南昌工学院正方教务 V9.0 只读勘察核实：登录为学号+密码，
-无验证码、无二次验证，登录后跳 `/xtgl/index_initMenu.html?jsdm=xs`（学生角色）。
-四个功能的入口页与 gnmkdm 均已核实；但浏览器看不到网络请求明细，
-JSON 数据接口的请求参数名与响应结构未抓包验证，课表 / 考试 / 个人信息的数据
-接口路径仍是正方常见值，集中配置在 `JWXTClient.swift` 的 `JWXTConfig`。
+### 👤 我的
+- 个人信息：姓名、学号、班级、专业、学院、年级
+- 节次时间设置（课表显示与日历导入共用）
+- 自定义背景图：选照片后可拖动/缩放裁剪，带遮罩强度调节保证可读性；默认是 iOS 系统风格白色背景
 
-| 功能 | 入口 URL（已核实） | gnmkdm | 数据接口与核实状态 |
-| --- | --- | --- | --- |
-| 登录 | `GET /xtgl/login_slogin.html` 解析 csrftoken；`GET /xtgl/login_getPublicKey.html` 取公钥；`POST /xtgl/login_slogin.html`（yhm/mm×2/csrftoken/language/ydType） | — | 登录方式已核实（无验证码）；表单字段为正方常见值，待真机验证 |
-| 课表 | `/kbcx/xskbcx_cxXskbcxIndex.html?gnmkdm=N2151&layout=default` | N2151 ✅ | `POST /kbcx/xskbcx_cxXsgrkb.html`（xnm/xqm/kzlx=ck，解析 kbList）为正方常见值，JSON 结构待真机验证；学期下拉显示 1/2/3，「1」的 value=3 已核实 |
-| 考试 | `/kwgl/kscx_cxXsksxxIndex.html?gnmkdm=N358105&layout=default` | N358105 ✅ | `POST` 同入口 `?doType=query`（解析 items）为正方常见值，JSON 结构待真机验证；页面表格含课程代码/名称、考试名称/时间/地点、座位号、准考证号、考试方式/类型、备注、校区、教室、课程类别、教师信息 |
-| 消息 | `/xtgl/index_cxDbsy.html?flag=1`（「消息概览」，本角色/其他角色页签、待阅/已阅筛选；字段：消息名称/消息内容/对应角色/创建时间） | 无 | 入口已核实；JSON 未抓包，代码先 POST `doType=query`+queryModel 分页按 JSON 宽容解析，失败则 GET 入口页解析 HTML 表格兜底 |
-| 通知 | `/xtgl/xwck_cxMoreXwList.html`（字段：新闻标题/发布人/发布时间，标题查询框+showCount 分页） | 无 | 入口已核实；解析方式同消息（JSON 优先、HTML 兜底）。消息页内以「消息 / 通知」两个分段分别加载 |
-| 我的 | `/xsxxxggl/xsgrxxwh_cxXsgrxx.html?gnmkdm=N100801&layout=default`（基本信息/学籍信息/其他信息页签，含学院/专业/班级/年级/校区） | N100801 ✅ | `POST` 同路径为正方常见值，JSON 结构待真机验证 |
+## 下载与安装
 
-**默认学期**：不要直接用教务页面默认打开的学期——2026 年 12 月页面默认跳到
-2026-2027 学年第 2 学期，那时课表为空；正确默认是第 1 学期（xnm=2026，xqm=3）。
-App 按日期推算：9~12 月=当年学年第 1 学期，1 月=上一年学年第 1 学期末，
-2~6 月=第 2 学期，7~8 月=第 3/短学期（无短学期课程时可手动切回第 2 学期）。
-xqm 编码 3=第一学期已核实，12=第二学期、16=第三学期为正方常见值，待真机验证。
+1. 到 [Releases](https://github.com/xiunnnniii/nangong-assistant/releases) 下载最新版 `JWXTApp.ipa`（未签名包）
+2. 系统要求 **iOS 26 及以上**
+3. 用 AltStore / SideStore / Sideloadly 等工具以自己的 Apple ID 签名安装；免费签名约 7 天过期，需续签
+4. iOS 26/27 自签前，先在系统设置里开启**开发者模式**
+5. 打开 App，用学号和教务系统密码登录；首次导入日历时允许日历完全访问权限
 
-已知风险：
+## 隐私与安全
 
-- **验证码**：已核实正常登录无验证码；多次失败后若弹出验证码，
-  需在登录页加载验证码图片（正方常见 `/kaptcha`）——代码已预留 yzm 字段；
-- **JSON 结构**：课表 kbList、考试 items、个人信息字段名均为正方常见值，
-  若真机返回结构不同，改 `JWXTClient.swift` 对应解析即可；
-- **RSA 细节**：modulus 格式、密码是否需反转等个别学校有差异，待真机验证。
+- 学号密码只发送给学校教务域名 `jwxt.ncpu.edu.cn`，密码发送前用服务器 RSA 公钥加密
+- 密码只存本机 Keychain，不写入普通文件，退出登录时删除
+- 自定义背景照片只存手机本地
+- 接口抓取全部只读，不修改账号数据；源码公开，欢迎审查
 
-## 用 GitHub Actions 打包 IPA
+## 自行编译
 
-1. 把本项目推送到 GitHub 仓库（公开仓库打包免费；私有仓库有每月免费额度）。
-2. 打开仓库 **Actions** → **Build unsigned IPA** → **Run workflow**。
-3. 在运行记录的 **Artifacts** 下载未签名 IPA；推送 `v1.0.0` 标签会自动发到 Releases。
-4. 未签名 IPA 需用 AltStore / SideStore / Sideloadly 以自己的 Apple ID 签名安装，
-   免费账号签名 7 天过期。iOS 26/27 设备自签需先在设置里开启开发者模式。
+- Xcode 打开 `JWXTApp.xcodeproj` 即可，部署目标 iOS 26.0，Bundle ID `com.example.JWXTApp`（自签可改成自己的）
+- 仓库带 GitHub Actions 工作流（`.github/workflows/build-ipa.yml`）：推送 `main` 或手动运行会在 macOS runner 上编译未签名 IPA 并上传为构建产物；推送 `v*` 标签还会自动发布 Release
+- App 图标以 base64 分片存放在仓库根目录，工作流打包前会自动还原
 
-## 项目结构
+## 技术说明
 
-```
-JWXTApp/
-  JWXTAppApp.swift      入口，注入 AuthState
-  ContentView.swift     登录页/四页签切换、悬浮底栏、通用状态视图
-  LoginView.swift       登录页（玻璃卡片）
-  ScheduleView.swift    课表（按星期分组、学期切换）
-  ExamView.swift        考试列表
-  MessagesView.swift    消息/通知双分段列表
-  ProfileView.swift     我的（个人信息卡片、退出登录）
-  Models.swift          数据模型与学期推算
-  JWXTClient.swift      网络层：登录/课表/考试/消息/通知/个人信息、会话过期识别
-  RSAEncryptor.swift    modulus/exponent 构造 RSA 公钥并 PKCS#1 v1.5 加密
-  KeychainStore.swift   密码 Keychain 存取
-  AuthState.swift       @Observable 登录状态、自动登录、退出登录
-  Assets.xcassets/      图标与强调色（占位，需补真实图标图）
-.github/workflows/build-ipa.yml  GitHub Actions 未签名打包
-```
+对接南昌工学院正方教务 V9.0：`https://jwxt.ncpu.edu.cn:8088/jwglxt`，登录为学号+密码（RSA 加密提交），会话靠 Cookie 保持。已核实的功能代码：课表 `N2151`、考试 `N358105`、个人信息 `N100801`、成绩 `N305005`；消息入口 `/xtgl/index_cxDbsy.html?flag=1`，通知入口 `/xtgl/xwck_cxMoreXwList.html`。接口配置集中在 `JWXTClient.swift` 的 `JWXTConfig`，换学校（同为正方教务）改域名和功能代码即可适配。
+
+## 免责声明
+
+本项目为个人学习作品，与南昌工学院及正方软件无任何关联。教务数据以学校系统为准；使用本 App 产生的任何后果由使用者自行承担。
