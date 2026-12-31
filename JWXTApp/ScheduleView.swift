@@ -1,14 +1,17 @@
 import SwiftUI
 
 /// 学期选择器（课表和考试共用）：学年 + 学期，默认按当前日期推算。
+/// 放在导航栏右上角，系统会给工具栏按钮自动加液态玻璃背景，
+/// 这里不要再叠一层 glassEffect，否则会出现玻璃叠玻璃的异常。
+/// 用单个 Menu 包住两个 Picker，展开后分别选学年和学期。
 struct TermPickerView: View {
     @Binding var term: AcademicTerm
 
     var body: some View {
-        HStack(spacing: 12) {
+        Menu {
             Picker("学年", selection: $term.year) {
                 ForEach(yearOptions, id: \.self) { year in
-                    Text("\(year)-\(year + 1)").tag(year)
+                    Text("\(year)-\(year + 1) 学年").tag(year)
                 }
             }
             Picker("学期", selection: $term.term) {
@@ -16,11 +19,25 @@ struct TermPickerView: View {
                 Text("第二学期").tag(12)
                 Text("第三学期").tag(16)
             }
+        } label: {
+            HStack(spacing: 4) {
+                Text(shortDisplayName)
+                    .font(.subheadline)
+                Image(systemName: "chevron.down")
+                    .font(.caption2.bold())
+            }
         }
-        .pickerStyle(.menu)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .glassEffect(.regular, in: .capsule)
+    }
+
+    private var shortDisplayName: String {
+        let termName: String
+        switch term.term {
+        case 3: termName = "第一学期"
+        case 12: termName = "第二学期"
+        case 16: termName = "第三学期"
+        default: termName = "学期 \(term.term)"
+        }
+        return "\(term.year)-\(term.year + 1) \(termName)"
     }
 
     private var yearOptions: [Int] {
