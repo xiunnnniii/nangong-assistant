@@ -95,7 +95,7 @@ final class BackgroundStore {
         useCustom = true
     }
 
-    /// 恢复默认渐变背景，并删除已保存的照片。
+    /// 恢复默认背景，并删除已保存的照片。
     func clear() {
         try? FileManager.default.removeItem(at: fileURL)
         image = nil
@@ -103,7 +103,7 @@ final class BackgroundStore {
     }
 }
 
-/// 全 App 共用背景：默认彩色渐变（让液态玻璃有可折射的内容）；
+/// 全 App 共用背景：默认系统分组背景色（iOS 自带 App 风格）；
 /// 用户在「我的」里设了自定义照片时，显示照片 + 模糊 + 遮罩保可读性。
 struct AppBackground: View {
     @State private var store = BackgroundStore.shared
@@ -125,15 +125,9 @@ struct AppBackground: View {
                     Color(.systemBackground)
                         .opacity(store.maskOpacity)
                 } else {
-                LinearGradient(
-                    colors: [
-                        Color.blue.opacity(0.35),
-                        Color.purple.opacity(0.25),
-                        Color.orange.opacity(0.20)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                    )
+                    // 默认背景：iOS 自带 App 风格的系统分组背景色
+                    // （浅色模式近白、深色模式纯黑，自动适配）
+                    Color(.systemGroupedBackground)
                 }
             }
             .frame(width: geometry.size.width, height: geometry.size.height)
