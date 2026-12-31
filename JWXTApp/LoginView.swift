@@ -38,12 +38,12 @@ struct LoginView: View {
                             .autocorrectionDisabled()
                             .textInputAutocapitalization(.never)
                             .padding()
-                            .glassEffect(.regular, in: .rect(cornerRadius: 16))
+                            .background(Color.secondary.opacity(0.12), in: .rect(cornerRadius: 16))
 
                         SecureField("密码", text: $password)
                             .textContentType(.password)
                             .padding()
-                            .glassEffect(.regular, in: .rect(cornerRadius: 16))
+                            .background(Color.secondary.opacity(0.12), in: .rect(cornerRadius: 16))
 
                         if showCaptchaField {
                             TextField("验证码", text: $captcha)
@@ -51,7 +51,7 @@ struct LoginView: View {
                                 .autocorrectionDisabled()
                                 .textInputAutocapitalization(.never)
                                 .padding()
-                                .glassEffect(.regular, in: .rect(cornerRadius: 16))
+                                .background(Color.secondary.opacity(0.12), in: .rect(cornerRadius: 16))
                         }
 
                         Toggle("记住密码（存本机 Keychain）", isOn: $rememberPassword)
