@@ -72,6 +72,9 @@ struct ScheduleView: View {
     @State private var isLoading = false
     @State private var errorMessage: String?
     @State private var showCalendarImport = false
+    @State private var globalTimes: [String: SectionTime] = [:]
+    @State private var timeOverrides: [String: SectionTime] = [:]
+    @State private var now = Date()
 
     private var segment: Segment {
         Segment(rawValue: segmentRaw) ?? .today
@@ -163,6 +166,18 @@ struct ScheduleView: View {
         .sheet(isPresented: $showCalendarImport) {
             CalendarImportView(courses: courses, currentWeek: currentWeek)
         }
+        .onAppear {
+            globalTimes = SectionTimes.loadGlobal()
+            timeOverrides = SectionTimes.loadOverrides()
+            now = Date()
+        }
+        .task {
+            // 每 30 秒刷新一次「还有多久上课/下课」
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(30))
+                now = Date()
+            }
+        }
     }
 
     @ViewBuilder
@@ -243,16 +258,66 @@ struct ScheduleView: View {
                 Text("\(offset == 0 ? "今天" : "明天") · 第 \(currentWeek + (todayWeekday + offset > 7 ? 1 : 0)) 周 · \(dayCourses.count) 门课")
                     .font(.headline)
                 ForEach(dayCourses) { course in
-                    courseCard(course)
+                    courseCard(course, date: Calendar.current.date(
+                        byAdding: .day, value: offset, to: Date()))
                 }
             }
         }
     }
 
-    private func courseCard(_ course: CourseItem) -> some View {
+    /// 某门课的实际时间：单独设置过的用独立时间，否则用全局节次时间。
+    private func time(for course: CourseItem) -> SectionTime {
+        timeOverrides[SectionTimes.courseKey(course)]
+            ?? SectionTimes.globalTime(forSectionStart: course.sectionStart, in: globalTimes)
+    }
+
+    /// 上课/下课倒计时文案；date 为这节课所在日期，nil 表示不显示倒计时。
+    private func countdownText(for course: CourseItem, date: Date?) -> (text: String, color: Color)? {
+        guard let date else { return nil }
+        let time = time(for: course)
+        let calendar = Calendar.current
+        guard let start = calendar.date(bySettingHour: time.startMinute / 60,
+                                        minute: time.startMinute % 60, second: 0, of: date),
+              let end = calendar.date(bySettingHour: time.endMinute / 60,
+                                      minute: time.endMinute % 60, second: 0, of: date)
+        else { return nil }
+        if now < start {
+            let minutes = Int(start.timeIntervalSince(now) / 60)
+            return ("还有 \(durationText(minutes))上课", minutes <= 30 ? .orange : .secondary)
+        } else if now < end {
+            let minutes = Int(end.timeIntervalSince(now) / 60)
+            return ("正在上课，还有 \(durationText(minutes))下课", .green)
+        } else {
+            return ("已下课", .secondary)
+        }
+    }
+
+    private func durationText(_ minutes: Int) -> String {
+        if minutes < 1 { return "不到 1 分钟" }
+        if minutes < 60 { return "\(minutes) 分钟" }
+        if minutes < 24 * 60 {
+            let rest = minutes % 60
+            return rest == 0 ? "\(minutes / 60) 小时" : "\(minutes / 60) 小时 \(rest) 分钟"
+        }
+        let hours = (minutes % (24 * 60)) / 60
+        return hours == 0 ? "\(minutes / (24 * 60)) 天" : "\(minutes / (24 * 60)) 天 \(hours) 小时"
+    }
+
+    private func courseCard(_ course: CourseItem, date: Date?) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(course.name.isEmpty ? "未命名课程" : course.name)
-                .font(.headline)
+            HStack(alignment: .firstTextBaseline) {
+                Text(course.name.isEmpty ? "未命名课程" : course.name)
+                    .font(.headline)
+                Spacer()
+                if let countdown = countdownText(for: course, date: date) {
+                    Text(countdown.text)
+                        .font(.caption.bold())
+                        .foregroundStyle(countdown.color)
+                }
+            }
+            Label(time(for: course).displayText, systemImage: "clock")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
             if !course.sections.isEmpty || !course.weeks.isEmpty {
                 Text([course.weeks, course.sections].filter { !$0.isEmpty }.joined(separator: " · "))
                     .font(.subheadline)
@@ -299,9 +364,67 @@ struct ScheduleView: View {
 // MARK: - 写入日历
 
 /// 一节课的起止时间（一天内的分钟数），方便存 UserDefaults。
-private struct SectionTime: Codable, Equatable {
+struct SectionTime: Codable, Equatable {
     var startMinute: Int
     var endMinute: Int
+
+    var displayText: String {
+        String(format: "%02d:%02d–%02d:%02d",
+               startMinute / 60, startMinute % 60, endMinute / 60, endMinute % 60)
+    }
+}
+
+/// 节次时间设置：全局节次组时间 + 单门课独立时间，
+/// 「我的」页设置、课表显示、日历导入共用同一份存储。
+enum SectionTimes {
+    static let globalKey = "calendar.globalSectionTimes"
+    static let overrideKey = "calendar.courseTimeOverrides"
+
+    /// 节次组：起始节、显示名、默认时间。
+    static let groups: [(start: Int, label: String, fallback: SectionTime)] = [
+        (1, "第 1-2 节", SectionTime(startMinute: 8 * 60, endMinute: 9 * 60 + 40)),
+        (3, "第 3-4 节", SectionTime(startMinute: 10 * 60, endMinute: 11 * 60 + 40)),
+        (5, "第 5-6 节", SectionTime(startMinute: 14 * 60, endMinute: 15 * 60 + 40)),
+        (7, "第 7-8 节", SectionTime(startMinute: 16 * 60, endMinute: 17 * 60 + 40)),
+        (9, "第 9-10 节", SectionTime(startMinute: 19 * 60, endMinute: 20 * 60 + 40)),
+    ]
+
+    static func loadGlobal() -> [String: SectionTime] {
+        guard let data = UserDefaults.standard.data(forKey: globalKey),
+              let decoded = try? JSONDecoder().decode([String: SectionTime].self, from: data)
+        else { return [:] }
+        return decoded
+    }
+
+    static func loadOverrides() -> [String: SectionTime] {
+        guard let data = UserDefaults.standard.data(forKey: overrideKey),
+              let decoded = try? JSONDecoder().decode([String: SectionTime].self, from: data)
+        else { return [:] }
+        return decoded
+    }
+
+    static func saveGlobal(_ times: [String: SectionTime]) {
+        if let data = try? JSONEncoder().encode(times) {
+            UserDefaults.standard.set(data, forKey: globalKey)
+        }
+    }
+
+    static func saveOverrides(_ times: [String: SectionTime]) {
+        if let data = try? JSONEncoder().encode(times) {
+            UserDefaults.standard.set(data, forKey: overrideKey)
+        }
+    }
+
+    /// 某起始节对应的全局时间。
+    static func globalTime(forSectionStart start: Int,
+                           in times: [String: SectionTime]) -> SectionTime {
+        let group = groups.last { start >= $0.start } ?? groups[0]
+        return times[String(group.start)] ?? group.fallback
+    }
+
+    static func courseKey(_ course: CourseItem) -> String {
+        "\(course.name)|\(course.weekday)|\(course.sections)"
+    }
 }
 
 /// 把全部课表写入系统日历：创建独立的「南工助手课表」日历，
@@ -323,18 +446,10 @@ struct CalendarImportView: View {
     @State private var resultMessage: String?
     @State private var errorMessage: String?
 
-    private static let globalKey = "calendar.globalSectionTimes"
-    private static let overrideKey = "calendar.courseTimeOverrides"
     private static let calendarTitle = "南工助手课表"
-
-    /// 节次组：起始节、显示名、默认时间。
-    private static let groups: [(start: Int, label: String, fallback: SectionTime)] = [
-        (1, "第 1-2 节", SectionTime(startMinute: 8 * 60, endMinute: 9 * 60 + 40)),
-        (3, "第 3-4 节", SectionTime(startMinute: 10 * 60, endMinute: 11 * 60 + 40)),
-        (5, "第 5-6 节", SectionTime(startMinute: 14 * 60, endMinute: 15 * 60 + 40)),
-        (7, "第 7-8 节", SectionTime(startMinute: 16 * 60, endMinute: 17 * 60 + 40)),
-        (9, "第 9-10 节", SectionTime(startMinute: 19 * 60, endMinute: 20 * 60 + 40)),
-    ]
+    private static var groups: [(start: Int, label: String, fallback: SectionTime)] {
+        SectionTimes.groups
+    }
 
     /// 去重后的课程（同名同星期同节次视为同一门），按星期、节次排序。
     private var uniqueCourses: [CourseItem] {
@@ -346,7 +461,7 @@ struct CalendarImportView: View {
     }
 
     private func courseKey(_ course: CourseItem) -> String {
-        "\(course.name)|\(course.weekday)|\(course.sections)"
+        SectionTimes.courseKey(course)
     }
 
     var body: some View {
@@ -508,20 +623,12 @@ struct CalendarImportView: View {
     }
 
     private func globalTime(for course: CourseItem) -> SectionTime {
-        let group = Self.groups.last { course.sectionStart >= $0.start } ?? Self.groups[0]
-        return globalTimes[String(group.start)] ?? group.fallback
+        SectionTimes.globalTime(forSectionStart: course.sectionStart, in: globalTimes)
     }
 
     private func loadSettings() {
-        let defaults = UserDefaults.standard
-        if let data = defaults.data(forKey: Self.globalKey),
-           let decoded = try? JSONDecoder().decode([String: SectionTime].self, from: data) {
-            globalTimes = decoded
-        }
-        if let data = defaults.data(forKey: Self.overrideKey),
-           let decoded = try? JSONDecoder().decode([String: SectionTime].self, from: data) {
-            overrides = decoded
-        }
+        globalTimes = SectionTimes.loadGlobal()
+        overrides = SectionTimes.loadOverrides()
         // 第一周周一默认按当前周推算：本周周一往前推 (当前周-1) 周
         let calendar = Calendar.current
         let today = calendar.startOfDay(for: Date())
@@ -535,13 +642,8 @@ struct CalendarImportView: View {
     }
 
     private func saveSettings() {
-        let defaults = UserDefaults.standard
-        if let data = try? JSONEncoder().encode(globalTimes) {
-            defaults.set(data, forKey: Self.globalKey)
-        }
-        if let data = try? JSONEncoder().encode(overrides) {
-            defaults.set(data, forKey: Self.overrideKey)
-        }
+        SectionTimes.saveGlobal(globalTimes)
+        SectionTimes.saveOverrides(overrides)
     }
 
     // MARK: 导入
