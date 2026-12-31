@@ -569,18 +569,43 @@ struct CalendarImportView: View {
         if let existing = store.calendars(for: .event).first(where: { $0.title == Self.calendarTitle }) {
             calendar = existing
         } else {
-            let created = EKCalendar(for: .event, eventStore: store)
-            created.title = Self.calendarTitle
-            created.source = store.defaultCalendarForNewEvents?.source
-                ?? store.sources.first { $0.sourceType == .local }
-                ?? store.sources.first
-            do {
-                try store.saveCalendar(created, commit: true)
-            } catch {
-                errorMessage = "创建日历失败：\(error.localizedDescription)"
+            // 默认日历所属账号（如某些邮箱账号）可能不允许新建日历，
+            // 按 iCloud → 本机 → 其他 CalDAV → 默认账号的顺序逐个尝试。
+            var candidates: [EKSource] = []
+            func addCandidate(_ source: EKSource?) {
+                guard let source,
+                      !candidates.contains(where: { $0.sourceIdentifier == source.sourceIdentifier })
+                else { return }
+                candidates.append(source)
+            }
+            addCandidate(store.sources.first {
+                $0.sourceType == .calDAV && $0.title.localizedCaseInsensitiveContains("icloud")
+            })
+            addCandidate(store.sources.first { $0.sourceType == .local })
+            store.sources.filter { $0.sourceType == .calDAV }.forEach(addCandidate)
+            addCandidate(store.defaultCalendarForNewEvents?.source)
+            store.sources.forEach(addCandidate)
+
+            var createdCalendar: EKCalendar?
+            var lastError: Error?
+            for source in candidates {
+                let created = EKCalendar(for: .event, eventStore: store)
+                created.title = Self.calendarTitle
+                created.source = source
+                do {
+                    try store.saveCalendar(created, commit: true)
+                    createdCalendar = created
+                    break
+                } catch {
+                    lastError = error
+                    continue
+                }
+            }
+            guard let createdCalendar else {
+                errorMessage = "创建日历失败：\(lastError?.localizedDescription ?? "没有可用的日历账号")。可以先在系统日历里手动建一个名为「\(Self.calendarTitle)」的日历，再回来导入。"
                 return
             }
-            calendar = created
+            calendar = createdCalendar
         }
 
         let cal = Calendar.current
