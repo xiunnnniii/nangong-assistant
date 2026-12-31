@@ -238,12 +238,54 @@ final class JWXTClient {
                         teacher: Self.string(item, ["jsxm"]),
                         category: Self.string(item, ["kclbmc"]),
                         nature: Self.string(item, ["kcxzmc"]),
-                        examNature: Self.string(item, ["ksxz"])
+                        examNature: Self.string(item, ["ksxz"]),
+                        teachingClassID: Self.string(item, ["jxb_id"])
                     )
                 }
             }
         }
         return []
+    }
+
+    /// 成绩分项详情（平时分 / 考试分等构成）。
+    /// POST /cjcx/cjcx_cxCjxqGjh.html?gnmkdm=N305005，参数 xnm/xqm/jxb_id，
+    /// 返回 HTML 表格（id=subtab）：成绩分项 / 成绩分项比例 / 成绩。
+    /// 必须带 gnmkdm，缺了会被正方判非法请求作废会话。教师未录入分项时返回空。
+    func fetchGradeDetail(term: AcademicTerm, teachingClassID: String) async throws -> [GradeDetailItem] {
+        let (data, _) = try await postRaw(
+            path: "cjcx/cjcx_cxCjxqGjh.html",
+            query: ["gnmkdm": config.gradeGnmkdm],
+            fields: [
+                ("xnm", String(term.year)),
+                ("xqm", String(term.term)),
+                ("jxb_id", teachingClassID)
+            ]
+        )
+        let html = String(data: data, encoding: .utf8) ?? ""
+        return Self.parseGradeDetailHTML(html)
+    }
+
+    /// 解析成绩分项 HTML 表格行：取每行前 3 个单元格（分项/比例/成绩），
+    /// 跳过表头，分项名去掉【】括号，比例去掉 %。
+    static func parseGradeDetailHTML(_ html: String) -> [GradeDetailItem] {
+        var items: [GradeDetailItem] = []
+        for rowHTML in captures(pattern: #"(?is)<tr[^>]*>(.*?)</tr>"#, in: html) {
+            let cells = captures(pattern: #"(?is)<td[^>]*>(.*?)</td>"#, in: rowHTML)
+                .map { cleanHTMLText($0) }
+            guard cells.count >= 3 else { continue }
+            let name = cells[0]
+                .replacingOccurrences(of: "【", with: "")
+                .replacingOccurrences(of: "】", with: "")
+                .trimmingCharacters(in: .whitespaces)
+            let ratio = cells[1]
+                .replacingOccurrences(of: "%", with: "")
+                .trimmingCharacters(in: .whitespaces)
+            let score = cells[2].trimmingCharacters(in: .whitespaces)
+            guard !name.isEmpty, !score.isEmpty,
+                  name != "成绩分项", score != "成绩" else { continue }
+            items.append(GradeDetailItem(name: name, ratio: ratio, score: score))
+        }
+        return items
     }
 
     // MARK: - 消息 / 通知
