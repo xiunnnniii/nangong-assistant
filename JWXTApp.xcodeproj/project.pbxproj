@@ -245,7 +245,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 1.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.example.JWXTApp;
 				INFOPLIST_KEY_CFBundleDisplayName = "南工助手";
 				INFOPLIST_KEY_NSCalendarsFullAccessUsageDescription = "将课表写入日历，创建独立的南工助手课表日历";
@@ -274,7 +274,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 1.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.example.JWXTApp;
 				INFOPLIST_KEY_CFBundleDisplayName = "南工助手";
 				INFOPLIST_KEY_NSCalendarsFullAccessUsageDescription = "将课表写入日历，创建独立的南工助手课表日历";
