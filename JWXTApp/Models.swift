@@ -64,10 +64,80 @@ struct ExamItem: Identifiable {
     let id = UUID()
     var courseName: String  // kcmc 课程名称
     var examName: String    // ksmc 考试名称，如 "期末考试"
-    var time: String        // kssj 考试时间
+    var time: String        // kssj 考试时间，如 "2027-01-05 09:00-11:00"
     var room: String        // cdmc 考场
     var seat: String        // zwh 座位号
     var campus: String      // xqmc 校区，可能为空
+
+    /// 从 kssj 文本里解析考试日期（取第一个 yyyy-MM-dd，兼容 / 分隔）。
+    /// 解析不到返回 nil，排序时排到最后。
+    var examDate: Date? {
+        let pattern = #"(\d{4})[-/](\d{1,2})[-/](\d{1,2})"#
+        guard let regex = try? NSRegularExpression(pattern: pattern),
+              let match = regex.firstMatch(in: time, range: NSRange(time.startIndex..., in: time)),
+              match.numberOfRanges == 4 else {
+            return nil
+        }
+        let nsTime = time as NSString
+        var components = DateComponents()
+        components.year = Int(nsTime.substring(with: match.range(at: 1)))
+        components.month = Int(nsTime.substring(with: match.range(at: 2)))
+        components.day = Int(nsTime.substring(with: match.range(at: 3)))
+        return Calendar.current.date(from: components)
+    }
+
+    /// 距离考试还有多少天（按自然日算：今天考 = 0，明天考 = 1，已结束为负数）。
+    var daysUntilExam: Int? {
+        guard let examDate else { return nil }
+        let calendar = Calendar.current
+        return calendar.dateComponents(
+            [.day],
+            from: calendar.startOfDay(for: Date()),
+            to: calendar.startOfDay(for: examDate)
+        ).day
+    }
+
+    /// 倒计时文案，如「今天考试」「明天考试」「还有 5 天」「已结束」。
+    var countdownText: String? {
+        guard let days = daysUntilExam else { return nil }
+        switch days {
+        case 0: return "今天考试"
+        case 1: return "明天考试"
+        case 2...: return "还有 \(days) 天"
+        default: return "已结束"
+        }
+    }
+
+    /// 是否已经考完（日期在今天之前）。
+    var isFinished: Bool {
+        (daysUntilExam ?? 0) < 0
+    }
+}
+
+/// 从教务系统的时间文本里解析日期，用于排序。
+/// 兼容 "2026-12-31 10:00:00"、"2026/12/31"、"2026年12月31日" 等格式；
+/// 解析不到返回 nil，排序时排到最后。
+func parseJWXTDate(_ text: String) -> Date? {
+    let pattern = #"(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})日?(?:\s+(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?"#
+    guard let regex = try? NSRegularExpression(pattern: pattern),
+          let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+          match.numberOfRanges == 7 else {
+        return nil
+    }
+    let nsText = text as NSString
+    func group(_ index: Int) -> Int? {
+        let range = match.range(at: index)
+        guard range.location != NSNotFound else { return nil }
+        return Int(nsText.substring(with: range))
+    }
+    var components = DateComponents()
+    components.year = group(1)
+    components.month = group(2)
+    components.day = group(3)
+    components.hour = group(4) ?? 0
+    components.minute = group(5) ?? 0
+    components.second = group(6) ?? 0
+    return Calendar.current.date(from: components)
 }
 
 /// 一条消息（「消息概览」/xtgl/index_cxDbsy.html?flag=1，入口已登录核实 2026-12-31）。
