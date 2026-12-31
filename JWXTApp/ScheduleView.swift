@@ -120,20 +120,29 @@ struct ScheduleView: View {
         NavigationStack {
             ZStack {
                 AppBackground()
-                VStack(spacing: 0) {
-                    Picker("范围", selection: Binding(
-                        get: { segment },
-                        set: { segmentRaw = $0.rawValue }
-                    )) {
-                        ForEach(Segment.allCases, id: \.self) { item in
-                            Text(item.rawValue).tag(item)
+                // 分段选择器放进滚动内容顶部：下滑时大标题能正常缩回
+                // 导航栏居中变小（之前固定在 VStack 顶部会挡住这个效果），
+                // 选择器与下方内容留足间距保持对称。
+                ScrollView {
+                    VStack(spacing: 18) {
+                        Picker("范围", selection: Binding(
+                            get: { segment },
+                            set: { segmentRaw = $0.rawValue }
+                        )) {
+                            ForEach(Segment.allCases, id: \.self) { item in
+                                Text(item.rawValue).tag(item)
+                            }
                         }
-                    }
-                    .pickerStyle(.segmented)
-                    .padding(.horizontal)
-                    .padding(.top, 8)
+                        .pickerStyle(.segmented)
+                        .padding(.top, 6)
 
-                    content
+                        content
+                    }
+                    .padding(.horizontal)
+                    .padding(.bottom, 76)
+                }
+                .refreshable {
+                    await load()
                 }
             }
             .navigationTitle("课表")
@@ -168,24 +177,16 @@ struct ScheduleView: View {
         } else if segment != .all {
             dayContent(offset: segment == .today ? 0 : 1)
         } else {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 20) {
-                    ForEach(groupedCourses, id: \.weekday) { group in
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text(group.title)
-                                .font(.headline)
-                            ForEach(group.courses) { course in
-                                courseCard(course)
-                            }
+            LazyVStack(alignment: .leading, spacing: 20) {
+                ForEach(groupedCourses, id: \.weekday) { group in
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(group.title)
+                            .font(.headline)
+                        ForEach(group.courses) { course in
+                            courseCard(course)
                         }
                     }
                 }
-                .padding()
-                // 给悬浮底栏留出空间，避免最后一张卡片被遮住
-                .padding(.bottom, 60)
-            }
-            .refreshable {
-                await load()
             }
         }
     }
@@ -223,21 +224,14 @@ struct ScheduleView: View {
                 systemImage: "cup.and.saucer",
                 description: Text("第 \(currentWeek) 周\(offset == 0 ? "今天" : "明天")没有安排课程，左上角可校准当前周数")
             )
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(maxWidth: .infinity, minHeight: 320)
         } else {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
-                    Text("\(offset == 0 ? "今天" : "明天") · 第 \(currentWeek + (todayWeekday + offset > 7 ? 1 : 0)) 周 · \(dayCourses.count) 门课")
-                        .font(.headline)
-                    ForEach(dayCourses) { course in
-                        courseCard(course)
-                    }
+            LazyVStack(alignment: .leading, spacing: 14) {
+                Text("\(offset == 0 ? "今天" : "明天") · 第 \(currentWeek + (todayWeekday + offset > 7 ? 1 : 0)) 周 · \(dayCourses.count) 门课")
+                    .font(.headline)
+                ForEach(dayCourses) { course in
+                    courseCard(course)
                 }
-                .padding()
-                .padding(.bottom, 60)
-            }
-            .refreshable {
-                await load()
             }
         }
     }
