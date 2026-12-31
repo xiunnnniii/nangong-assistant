@@ -211,7 +211,8 @@ struct ScheduleView: View {
                         Text(group.title)
                             .font(.headline)
                         ForEach(group.courses) { course in
-                            courseCard(course)
+                            courseCard(course, date: group.weekday == todayWeekday
+                                       && course.isInWeek(currentWeek) ? Date() : nil)
                         }
                     }
                 }
