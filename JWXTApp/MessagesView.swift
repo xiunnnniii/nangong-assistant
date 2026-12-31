@@ -28,17 +28,28 @@ struct MessagesView: View {
         NavigationStack {
             ZStack {
                 AppBackground()
-                VStack(spacing: 0) {
-                    Picker("分类", selection: $segment) {
-                        ForEach(Segment.allCases, id: \.self) { item in
-                            Text(item.rawValue).tag(item)
+                // 分段选择器放进滚动内容顶部，恢复大标题下滑缩回效果，
+                // 与下方内容留足间距保持对称。
+                ScrollView {
+                    VStack(spacing: 18) {
+                        Picker("分类", selection: $segment) {
+                            ForEach(Segment.allCases, id: \.self) { item in
+                                Text(item.rawValue).tag(item)
+                            }
                         }
-                    }
-                    .pickerStyle(.segmented)
-                    .padding(.horizontal)
-                    .padding(.top, 8)
+                        .pickerStyle(.segmented)
+                        .padding(.top, 6)
 
-                    content
+                        content
+                    }
+                    .padding(.horizontal)
+                    .padding(.bottom, 76)
+                }
+                .refreshable {
+                    switch segment {
+                    case .messages: await loadMessages()
+                    case .notices: await loadNotices()
+                    }
                 }
             }
             .navigationTitle("消息")
@@ -81,17 +92,10 @@ struct MessagesView: View {
                     Task { await loadMessages() }
                 }
             } else {
-                ScrollView {
-                    LazyVStack(spacing: 14) {
-                        ForEach(sortedMessages) { message in
-                            messageCard(message)
-                        }
+                LazyVStack(spacing: 14) {
+                    ForEach(sortedMessages) { message in
+                        messageCard(message)
                     }
-                    .padding()
-                    .padding(.bottom, 60)
-                }
-                .refreshable {
-                    await loadMessages()
                 }
             }
         case .notices:
@@ -110,17 +114,10 @@ struct MessagesView: View {
                     Task { await loadNotices() }
                 }
             } else {
-                ScrollView {
-                    LazyVStack(spacing: 14) {
-                        ForEach(sortedNotices) { notice in
-                            noticeCard(notice)
-                        }
+                LazyVStack(spacing: 14) {
+                    ForEach(sortedNotices) { notice in
+                        noticeCard(notice)
                     }
-                    .padding()
-                    .padding(.bottom, 60)
-                }
-                .refreshable {
-                    await loadNotices()
                 }
             }
         }
@@ -140,7 +137,7 @@ struct MessagesView: View {
             Button("刷新", action: refresh)
                 .buttonStyle(.glass)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(maxWidth: .infinity, minHeight: 320)
     }
 
     private func messageCard(_ message: MessageItem) -> some View {
