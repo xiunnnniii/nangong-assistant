@@ -406,26 +406,89 @@ final class JWXTClient {
 
     // MARK: - 我的（个人信息）
 
-    /// 个人信息。入口页 /xsxxxggl/xsgrxxwh_cxXsgrxx.html?gnmkdm=N100801 已登录核实（2026-12-31），
-    /// 页签为基本信息/学籍信息/其他信息，含学院/专业/班级/年级/校区等字段。
-    /// 数据接口 POST 同路径（gnmkdm=N100801）为正方常见值，JSON 结构待真机验证。
-    /// 解析失败时由 UI 显示学号和占位信息。
+    /// 个人信息。入口页 /xsxxxggl/xsgrxxwh_cxXsgrxx.html?gnmkdm=N100801 已登录核实（2026-12-31）。
+    ///
+    /// 注意：入口页本身是 HTML 表单页，不是 JSON 接口（第一版 POST 入口页解析 JSON，
+    /// 真机验证只能拿到学号占位）。正方真正的 JSON 接口是
+    /// GET /xsxxxggl/xsxxwh_cxCkDgxsxx.html?gnmkdm=N100801，返回扁平字典，
+    /// 字段如 xh/xm，学院/专业/班级在 zsjg_id（或 jg_id）/ zszyh_id（或 zyh_id）/ bh_id 里，
+    /// 这些 *_id 字段装的是显示文本而不是数字代码（开源 zfn_api 同款解析）。
+    /// JSON 拿不到时，再 GET 入口页解析 HTML 表单的「标签：值」兜底。
     func fetchProfile() async throws -> StudentProfile {
-        let json = try await postJSON(
+        // 第一路：JSON 接口
+        if let profile = try? await fetchProfileJSON(), !profile.name.isEmpty {
+            return profile
+        }
+        // 第二路：入口页 HTML 表单解析
+        let html = try await getString(
             path: "xsxxxggl/xsgrxxwh_cxXsgrxx.html",
-            query: ["gnmkdm": config.profileGnmkdm],
-            fields: []
+            query: ["gnmkdm": config.profileGnmkdm, "layout": "default"]
         )
-        // 返回结构可能是顶层字典，也可能包在某个字段里，宽容处理
+        if Self.looksLikeLoginPage(html) {
+            throw JWXTError.sessionExpired
+        }
+        return Self.parseProfileHTML(html)
+    }
+
+    private func fetchProfileJSON() async throws -> StudentProfile {
+        let (data, _) = try await getRaw(
+            path: "xsxxxggl/xsxxwh_cxCkDgxsxx.html",
+            query: ["gnmkdm": config.profileGnmkdm]
+        )
+        let text = String(data: data, encoding: .utf8) ?? ""
+        if Self.looksLikeLoginPage(text) {
+            throw JWXTError.sessionExpired
+        }
+        let json = try Self.parseJSON(data)
+        // 返回结构可能是顶层扁平字典，也可能包在 data 字段里，宽容处理
         let dict = (json["data"] as? [String: Any]) ?? json
         return StudentProfile(
             name: Self.string(dict, ["xm"]),
             studentID: Self.string(dict, ["xh"]),
-            className: Self.string(dict, ["bjmc"]),
-            majorName: Self.string(dict, ["zymc"]),
-            collegeName: Self.string(dict, ["jgmc"]),
-            grade: Self.string(dict, ["njdm_id", "njmc"])
+            className: Self.string(dict, ["bjmc", "bh_id", "bj_id"]),
+            majorName: Self.string(dict, ["zymc", "zszyh_id", "zyh_id", "zy_id"]),
+            collegeName: Self.string(dict, ["jgmc", "zsjg_id", "jg_id", "xymc"]),
+            grade: Self.string(dict, ["njdm_id", "njmc", "nj_id"])
         )
+    }
+
+    /// 解析个人信息页 HTML：正方表单是 label + p.form-control-static 的键值对，
+    /// 标签形如「学号：」「姓名：」「班级名称：」「专业名称：」「学院名称：」「年级：」。
+    /// 按标签关键词归类，值为空或为占位符时跳过。
+    static func parseProfileHTML(_ html: String) -> StudentProfile {
+        var profile = StudentProfile()
+        // 抓所有「<label ...>标签</label> ... <p class="form-control-static">值</p>」配对
+        let pattern = #"(?is)<label[^>]*>(.*?)</label>\s*(?:<div[^>]*>)?\s*<p[^>]*form-control-static[^>]*>(.*?)</p>"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else {
+            return profile
+        }
+        let nsHTML = html as NSString
+        for match in regex.matches(in: html, range: NSRange(location: 0, length: nsHTML.length)) {
+            guard match.numberOfRanges == 3 else { continue }
+            let label = cleanHTMLText(nsHTML.substring(with: match.range(at: 1)))
+                .replacingOccurrences(of: "：", with: "")
+                .replacingOccurrences(of: ":", with: "")
+                .trimmingCharacters(in: .whitespaces)
+            let value = cleanHTMLText(nsHTML.substring(with: match.range(at: 2)))
+            guard !value.isEmpty, value != "—", value != "-" else { continue }
+            switch label {
+            case let l where l.contains("姓名"):
+                if profile.name.isEmpty { profile.name = value }
+            case let l where l.contains("学号"):
+                if profile.studentID.isEmpty { profile.studentID = value }
+            case let l where l.contains("班级"):
+                if profile.className.isEmpty { profile.className = value }
+            case let l where l.contains("专业"):
+                if profile.majorName.isEmpty { profile.majorName = value }
+            case let l where l.contains("学院") || l.contains("系部") || l.contains("教学单位"):
+                if profile.collegeName.isEmpty { profile.collegeName = value }
+            case let l where l.contains("年级"):
+                if profile.grade.isEmpty { profile.grade = value }
+            default:
+                break
+            }
+        }
+        return profile
     }
 
     // MARK: - 基础请求
@@ -442,6 +505,14 @@ final class JWXTClient {
             }
         }
         return url
+    }
+
+    /// GET 并返回原始数据（个人信息 JSON 接口用，带 AJAX 请求头）。
+    private func getRaw(path: String, query: [String: String] = [:]) async throws -> (Data, HTTPURLResponse) {
+        var request = URLRequest(url: makeURL(path: path, query: query))
+        request.setValue("application/json, text/javascript, */*; q=0.01", forHTTPHeaderField: "Accept")
+        request.setValue("XMLHttpRequest", forHTTPHeaderField: "X-Requested-With")
+        return try await perform(request)
     }
 
     private func getString(path: String, query: [String: String] = [:]) async throws -> String {
