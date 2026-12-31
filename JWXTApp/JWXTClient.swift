@@ -14,6 +14,7 @@ struct JWXTConfig {
     var scheduleGnmkdm = "N2151"    // 学生课表查询，入口 /kbcx/xskbcx_cxXskbcxIndex.html
     var examGnmkdm = "N358105"      // 学生考试查询，入口 /kwgl/kscx_cxXsksxxIndex.html
     var profileGnmkdm = "N100801"   // 个人信息，入口 /xsxxxggl/xsgrxxwh_cxXsgrxx.html
+    var gradeGnmkdm = "N305005"     // 学生成绩查询，入口 /cjcx/cjcx_cxXsgrcj.html
 
     /// 消息入口（已登录核实 2026-12-31）：「消息概览」页，无 gnmkdm。
     /// 表格字段：消息名称 / 消息内容 / 对应角色 / 创建时间。
@@ -200,6 +201,49 @@ final class JWXTClient {
                 campus: Self.string(item, ["xqmc"])
             )
         }
+    }
+
+    // MARK: - 成绩
+
+    /// 学生成绩查询（gnmkdm=N305005 入口已登录核实 2026-12-31）。
+    /// 数据接口 POST /cjcx/cjcx_cxXsgrcj.html?doType=query（参数 xnm/xqm 加
+    /// queryModel 分页字段，解析 items），字段 kcmc/cj/xf/jd/jsxm/kclbmc/kcxzmc/ksxz
+    /// 为正方常见值（开源 zfn_api 同款解析）。主接口无数据时再试
+    /// /cjcx/cjcx_cxDgXscj.html 备用接口。
+    func fetchGrades(term: AcademicTerm) async throws -> [GradeItem] {
+        let fields: [(String, String)] = [
+            ("xnm", String(term.year)),
+            ("xqm", String(term.term)),
+            ("_search", "false"),
+            ("queryModel.showCount", "100"),
+            ("queryModel.currentPage", "1"),
+            ("queryModel.sortName", ""),
+            ("queryModel.sortOrder", "asc"),
+            ("time", "0")
+        ]
+        for path in ["cjcx/cjcx_cxXsgrcj.html", "cjcx/cjcx_cxDgXscj.html"] {
+            let json = try await postJSON(
+                path: path,
+                query: ["doType": "query", "gnmkdm": config.gradeGnmkdm],
+                fields: fields
+            )
+            let list = Self.dictArray(json["items"])
+            if !list.isEmpty {
+                return list.map { item in
+                    GradeItem(
+                        courseName: Self.string(item, ["kcmc"]),
+                        grade: Self.string(item, ["cj"]),
+                        credit: Self.string(item, ["xf"]),
+                        gradePoint: Self.string(item, ["jd"]),
+                        teacher: Self.string(item, ["jsxm"]),
+                        category: Self.string(item, ["kclbmc"]),
+                        nature: Self.string(item, ["kcxzmc"]),
+                        examNature: Self.string(item, ["ksxz"])
+                    )
+                }
+            }
+        }
+        return []
     }
 
     // MARK: - 消息 / 通知
